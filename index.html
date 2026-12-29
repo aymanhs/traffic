@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ayman's Traffic Simulator</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="mobile-notice">
+    <h1>Desktop required</h1>
+    <p>This traffic simulator is designed for a larger screen. Please open it on a desktop or laptop.</p>
+  </div>
+  <main class="simulator">
+  <header class="app-header">
+    <h1>Ayman's Sheikh Khalifa Highway Simulator</h1>
+    <div class="toolbar" role="group" aria-label="Simulation controls">
+      <button id="toggleBtn" class="toolbar-button" type="button" aria-label="Pause simulation" title="Pause simulation">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path class="pause-icon" d="M7 5h3v14H7zM14 5h3v14h-3z" fill="currentColor" stroke="none" />
+          <path class="play-icon" d="M8 5v14l11-7z" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
+      <button id="heatmapBtn" class="toolbar-button" type="button" aria-label="Vehicle colors: archetype (switch to speed heatmap)" title="Vehicle colors: archetype (switch to speed heatmap)">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 1.5-3.3 1.5 1.5 0 0 1 1.1-2.5H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3Z" />
+          <circle cx="7.5" cy="12" r="1" fill="currentColor" /><circle cx="10" cy="7.5" r="1" fill="currentColor" /><circle cx="15" cy="7.5" r="1" fill="currentColor" />
+        </svg>
+      </button>
+      <button id="unfollowBtn" class="toolbar-button" type="button" aria-label="Free camera" title="Free camera">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="6" /><path d="M12 2v3m0 14v3M2 12h3m14 0h3" /><circle cx="12" cy="12" r="1.5" />
+        </svg>
+      </button>
+      <span class="toolbar-divider" aria-hidden="true"></span>
+      <button id="prefillBtn" class="toolbar-button" type="button" aria-label="Refill highway" title="Refill highway">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M20 7v5h-5M4 17v-5h5" /><path d="M5 9a7 7 0 0 1 12-2l3 5M4 12l3 5a7 7 0 0 0 12-2" />
+        </svg>
+      </button>
+      <button id="clearCrashesBtn" class="toolbar-button" type="button" aria-label="Clear crashes" title="Clear crashes">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 3 2 20h20L12 3Z" /><path d="m9.5 11 5 5m0-5-5 5" />
+        </svg>
+      </button>
+      <button id="clearBtn" class="toolbar-button" type="button" aria-label="Clear road" title="Clear road">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7" />
+        </svg>
+      </button>
+    </div>
+  </header>
+  <canvas id="minimap" tabindex="0" aria-label="Highway overview" aria-describedby="minimapHelp" title="Drag the window to move; drag its handles to zoom"></canvas>
+  <div id="minimapHelp" class="minimap-help">
+    <span id="cameraInfo"></span>
+    <span>Drag the window to move, its handles to zoom. Keyboard: arrows move, +/− zoom, Home/End jump.</span>
+  </div>
+  <canvas id="road" tabindex="0" title="Click a vehicle to inspect it; right-click for actions; drag a lane closure's ends to resize"></canvas>
+  <div id="placementStatus" class="placement-status" role="status" aria-live="polite"></div>
+  <div class="heatmap-legend">
+    Highway border: local average speed (within 150 m)
+    <span class="heatmap-scale" aria-hidden="true"></span>
+    <span>0</span><span>55</span><span>95+ km/h</span>
+    <span><i class="dot no-traffic"></i>No nearby vehicles</span>
+  </div>
+
+  <div class="controls">
+    <div class="control-groups">
+      <section class="control-group traffic-group" aria-labelledby="trafficHeading">
+        <h2 id="trafficHeading">Traffic flow</h2>
+        <div class="control-fields">
+          <label>
+            <span>Main Spawn Rate <strong id="spawnVal">1.4/s</strong></span>
+            <input id="spawnRate" type="range" min="0.3" max="3.0" step="0.1" value="1.4" />
+          </label>
+          <label>
+            <span>On-Ramp Merge Rate <strong id="rampVal">0.5/s</strong></span>
+            <input id="rampRate" type="range" min="0" max="1.6" step="0.1" value="0.5" />
+          </label>
+          <label>
+            <span>Stopped Traffic Look-Ahead <strong id="lookAheadVal">250 m</strong></span>
+            <input id="lookAhead" type="range" min="50" max="500" step="25" value="250" title="Distance at which drivers start seeking a safe lane around closures and stopped or nearly stopped traffic" />
+          </label>
+        </div>
+      </section>
+      <section class="control-group driver-group" aria-labelledby="driversHeading">
+        <h2 id="driversHeading">Driver mix</h2>
+        <div class="control-fields">
+          <label>
+            <span>Middle Campers (80k) <strong id="camperVal">18%</strong></span>
+            <input id="campers" type="range" min="0" max="60" step="2" value="18" />
+          </label>
+          <label>
+            <span>Flushers (High Beams) <strong id="flusherVal">3%</strong></span>
+            <input id="flushers" type="range" min="0" max="60" step="2" value="3" />
+          </label>
+          <label>
+            <span>Brake Tappers <strong id="brakeVal">14%</strong></span>
+            <input id="brakers" type="range" min="0" max="60" step="2" value="14" />
+          </label>
+          <label>
+            <span>Late Exiters <strong id="exitVal">10%</strong></span>
+            <input id="exiters" type="range" min="0" max="40" step="2" value="10" />
+          </label>
+          <label>
+            <span>Straddlers (2 Lanes) <strong id="straddleVal">10%</strong></span>
+            <input id="straddlers" type="range" min="0" max="40" step="2" value="10" />
+          </label>
+        </div>
+      </section>
+    </div>
+
+    <div class="metrics">
+      <span id="stats">Cars: 0 | Avg: 0 km/h | Crashes: 0 | Exited: 0</span>
+      <span id="flowStats">Throughput: 0 cars/h | Avg Delay: 0.0 s/driver</span>
+      <span id="followInfo">Click any car to inspect &amp; follow</span>
+      <span id="tripStats">Completed trips: 0 | Average trip speed: — | Average max speed: — | Average trip time: — | Average stopped: —</span>
+      <span>Trip stats start when a vehicle is added; stopped means below 1 km/h. Completed trips include highway and off-ramp departures.</span>
+    </div>
+
+    <div class="actions" id="legendRow" style="border-top:none; padding-top:0;">
+      <span><i class="dot" style="background:#5da9ff"></i>Normal</span>
+      <span><i class="dot" style="background:#f5a623"></i>Camper (80k)</span>
+      <span><i class="dot" style="background:#ff4d4f"></i>Flusher</span>
+      <span><i class="dot" style="background:#b37feb"></i>Distracted</span>
+      <span><i class="dot" style="background:#36cfc9"></i>Late Exiter</span>
+      <span><i class="dot" style="background:#fadb14"></i>Straddler</span>
+      <span><i class="dot" style="background:#cbd5e1"></i>Truck</span>
+      <span><i class="dot" style="background:#7dd3fc"></i>Emergency vehicle</span>
+      <span><i class="dot" style="background:#ff7a00"></i>Crashed</span>
+    </div>
+  </div>
+
+  <div id="inspector" class="inspector">
+    <div class="inspector-head">
+      <span id="inspTitle">Selected Car</span>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button id="vehicleActionsBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="vehicleMenu">Vehicle Actions</button>
+        <button id="inspCloseBtn">Close</button>
+      </div>
+    </div>
+    <label>
+      <span>Archetype</span>
+      <select id="inspArchetype">
+        <option value="normal">normal</option>
+        <option value="middleCamper">middleCamper</option>
+        <option value="flusher">flusher</option>
+        <option value="distracted">distracted</option>
+        <option value="lateExiter">lateExiter</option>
+        <option value="straddler">straddler</option>
+        <option value="truck">truck</option>
+        <option value="emergency" disabled>emergency</option>
+      </select>
+    </label>
+    <label>
+      <span>Cruise Speed <strong id="inspCruiseVal">120 km/h</strong></span>
+      <input id="inspCruise" type="range" min="60" max="160" step="2" value="120" />
+    </label>
+    <label>
+      <span>Current Speed <strong id="inspSpeedVal">120 km/h</strong></span>
+      <input id="inspSpeed" type="range" min="0" max="160" step="2" value="120" />
+    </label>
+    <label>
+      <span>Headway <strong id="inspHeadwayVal">1.10 s</strong></span>
+      <input id="inspHeadway" type="range" min="0.30" max="2.50" step="0.05" value="1.10" />
+    </label>
+    <label>
+      <span>Preferred Lane <strong id="inspPrefLaneVal">1.0</strong></span>
+      <input id="inspPrefLane" type="range" min="0" max="2" step="0.5" value="1" />
+    </label>
+    <label>
+      <span>Current Lane <strong id="inspLaneVal">1.0</strong></span>
+      <input id="inspLane" type="range" min="0" max="2" step="0.1" value="1" />
+    </label>
+    <div class="metrics">
+      <span>Average speed: <strong id="inspAvgSpeed">—</strong></span>
+      <span>Max speed: <strong id="inspMaxSpeed">0 km/h</strong></span>
+      <span>Time in simulation: <strong id="inspTripTime">0.0 s</strong></span>
+      <span>Time stopped: <strong id="inspStoppedTime">0.0 s</strong></span>
+    </div>
+  </div>
+
+  <div id="vehicleMenu" class="vehicle-menu" role="menu" aria-label="Vehicle actions" hidden>
+    <div id="vehicleMenuTitle" class="vehicle-menu-title"></div>
+    <div id="vehicleMenuActions">
+      <button id="menuFollowBtn" role="menuitem">Follow vehicle</button>
+      <button id="menuBrakeBtn" role="menuitem">Trigger brake tap</button>
+      <button id="menuCrashBtn" role="menuitem">Make wreck</button>
+      <button id="menuDeleteBtn" class="danger" role="menuitem">Remove vehicle</button>
+    </div>
+    <div id="roadMenuActions" hidden>
+      <button id="menuPlaceWreckBtn" role="menuitem">Place wreck here</button>
+      <button id="menuPlaceObstructionBtn" role="menuitem">Place obstruction here</button>
+      <button id="menuDrawClosureBtn" role="menuitem">Draw lane closure</button>
+      <button id="menuRemoveHazardBtn" role="menuitem" hidden>Remove road hazard</button>
+      <button id="menuClearHazardsBtn" role="menuitem">Clear all road hazards</button>
+      <div class="vehicle-menu-title">Deploy emergency vehicle</div>
+      <button data-emergency="police" role="menuitem">Police</button>
+      <button data-emergency="ambulance" role="menuitem">Ambulance</button>
+      <button data-emergency="fire" role="menuitem">Fire truck</button>
+    </div>
+  </div>
+  </main>
+
+  <script src="js/state.js"></script>
+  <script src="js/vehicle.js"></script>
+  <script src="js/simulation.js"></script>
+  <script src="js/controls.js"></script>
+  <script src="js/rendering.js"></script>
+</body>
+</html>

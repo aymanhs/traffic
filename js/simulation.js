@@ -1,0 +1,561 @@
+function kmh(v) {
+  return v / 3.6;
+}
+
+function blocksLane(otherLane, myLane) {
+  return Math.abs(otherLane - myLane) < 0.78;
+}
+
+function laneOverlapDistance(a, b) {
+  if (a.isHazard || b.isHazard) return 0.78;
+  if ((a.archetype === "flusher" || b.archetype === "flusher" ||
+       a.archetype === "emergency" || b.archetype === "emergency") &&
+      a.archetype !== "straddler" && b.archetype !== "straddler") {
+    return a.archetype === "truck" || b.archetype === "truck" ? 0.55 : 0.45;
+  }
+  return 0.78;
+}
+
+function speedColor(c) {
+  if (c.crashed) return "#ff7a00";
+  const k = c.speed * 3.6;
+  if (k >= 95) return "#38d996";
+  if (k >= 55) return "#f5c542";
+  return "#ff4d4f";
+}
+
+class RoadHazard {
+  static nextId = 1;
+
+  constructor(type, start, end, lane) {
+    this.id = RoadHazard.nextId++;
+    this.type = type;
+    this.start = Math.min(start, end);
+    this.end = Math.max(start, end);
+    this.lane = lane;
+    this.isHazard = true;
+    this.crashed = true;
+    this.speed = 0;
+  }
+
+  get position() { return this.end; }
+  get footprint() { return this.end - this.start; }
+}
+
+class TrafficSimulation {
+  constructor(controls) {
+    this.controls = controls;
+    this.time = 0;
+    this.spawnAccum = 0;
+    this.rampAccum = 0;
+    this.clearRoad();
+  }
+
+  clearRoad() {
+    this.vehicles = [];
+    this.hazards = [];
+    this.crashCount = 0;
+    this.exitedCount = 0;
+    this.completedTimes = [];
+    this.completedDelaySum = 0;
+    this.completedCount = 0;
+    this.completedTripStats = { avgSpeedSum: 0, maxSpeedSum: 0, timeSum: 0, stoppedSum: 0 };
+  }
+
+  pickArchetype() {
+    if (Math.random() < 0.12) return "truck";
+    const weights = [
+      ["middleCamper", Number(this.controls.campers.value)],
+      ["flusher", Number(this.controls.flushers.value)],
+      ["distracted", Number(this.controls.brakers.value)],
+      ["lateExiter", Number(this.controls.exiters.value)],
+      ["straddler", Number(this.controls.straddlers.value)]
+    ];
+    const roll = Math.random() * 100;
+    let acc = 0;
+    for (const [type, w] of weights) {
+      acc += w;
+      if (roll < acc) return type;
+    }
+    return "normal";
+  }
+
+  hasClearanceAt(position, lane, minGap) {
+    if (!this.hasHazardClearance(position, lane, minGap)) return false;
+    for (const c of this.vehicles) {
+      if (Math.abs(c.position - position) < minGap && blocksLane(c.lane, lane)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  hasHazardClearance(position, lane, minGap) {
+    return this.hazards.every((hazard) =>
+      !blocksLane(hazard.lane, lane) || position < hazard.start - minGap || position > hazard.end + minGap
+    );
+  }
+
+  isHazardAreaOccupied(start, end, lane) {
+    return this.vehicles.some((vehicle) =>
+      blocksLane(vehicle.lane, lane) &&
+      vehicle.position >= start - 5 && vehicle.position - vehicle.footprint <= end + 5
+    );
+  }
+
+  addHazard(type, start, end, lane) {
+    const hazard = new RoadHazard(type, start, end, lane);
+    if (this.isHazardAreaOccupied(hazard.start, hazard.end, lane)) return false;
+    this.hazards.push(hazard);
+    return true;
+  }
+
+  resizeClosure(id, start, end) {
+    const hazard = this.hazards.find((item) => item.id === id && item.type === "closure");
+    if (!hazard || !Number.isFinite(start) || !Number.isFinite(end) ||
+        start < 0 || end > ROAD_LENGTH || end - start < 10) return false;
+    if ((start < hazard.start && this.isHazardAreaOccupied(start, hazard.start, hazard.lane)) ||
+        (end > hazard.end && this.isHazardAreaOccupied(hazard.end, end, hazard.lane))) return false;
+    hazard.start = start;
+    hazard.end = end;
+    return true;
+  }
+
+  spawnMainCar() {
+    const archetype = this.pickArchetype();
+    const spawnLane = archetype === "flusher" ? 2 : (Math.random() < 0.5 ? 0 : 1);
+    if (!this.hasClearanceAt(0, spawnLane, 30)) return;
+    this.vehicles.push(Vehicle.create(0, archetype, spawnLane, false));
+  }
+
+  spawnOnRampCar() {
+    const ramp = ON_RAMPS[Math.floor(Math.random() * ON_RAMPS.length)];
+    if (!this.hasClearanceAt(ramp.position, 0, 26)) return;
+    if (!this.hasHazardClearance(ramp.position - RAMP_LENGTH * 0.65, 0, 26)) return;
+    const archetype = this.pickArchetype();
+    const safeArch = archetype === "flusher" ? "normal" : archetype;
+    this.vehicles.push(Vehicle.create(ramp.position - RAMP_LENGTH * 0.65, safeArch, 0, true));
+  }
+
+  prefillHighway(count) {
+    this.vehicles = this.vehicles.filter((car) => car.crashed);
+    if (this.vehicles.length === 0) this.crashCount = 0;
+    let placed = 0;
+    let attempts = 0;
+    while (placed < count && attempts < count * 8) {
+      attempts++;
+      const archetype = this.pickArchetype();
+      const lane =
+        archetype === "middleCamper"
+          ? 1
+          : archetype === "truck"
+            ? 0
+            : archetype === "straddler"
+              ? 1.5
+              : archetype === "flusher"
+                ? 2
+                : Math.floor(Math.random() * 3);
+      const position = 60 + Math.random() * (ROAD_LENGTH - 180);
+      if (!this.hasClearanceAt(position, lane, 36)) continue;
+      this.vehicles.push(Vehicle.create(position, archetype, lane, false));
+      placed++;
+    }
+    this.vehicles.sort((a, b) => b.position - a.position);
+  }
+
+  findLeader(index, laneOverride = null) {
+    const me = this.vehicles[index];
+    const lane = laneOverride === null ? me.lane : laneOverride;
+    let leader = null;
+    for (let j = index - 1; j >= 0; j--) {
+      const other = this.vehicles[j];
+      if (other.exiting || (other.merging && other.mergeProgress < 0.7)) continue;
+      if (Math.abs(other.lane - lane) < laneOverlapDistance(me, other)) {
+        leader = other;
+        break;
+      }
+    }
+    for (const hazard of this.hazards) {
+      if (hazard.end < me.position || Math.abs(hazard.lane - lane) >= laneOverlapDistance(me, hazard)) continue;
+      if (!leader || hazard.start < leader.position - leader.footprint) leader = hazard;
+    }
+    return leader;
+  }
+
+  findObstacleAhead(index, lane, distance) {
+    const vehicle = this.vehicles[index];
+    let obstacle = null;
+    let closestGap = distance;
+    for (let j = index - 1; j >= 0; j--) {
+      const other = this.vehicles[j];
+      if (other.position - vehicle.position > distance + MAX_TRUCK_LENGTH * CAR_DRAW_SCALE) break;
+      if (other.exiting || (other.merging && other.mergeProgress < 0.7) ||
+          (!other.crashed && other.speed > kmh(10)) ||
+          Math.abs(other.lane - lane) >= laneOverlapDistance(vehicle, other)) continue;
+      const gap = other.position - other.footprint - vehicle.position;
+      if (gap < closestGap) {
+        obstacle = other;
+        closestGap = gap;
+      }
+    }
+    for (const hazard of this.hazards) {
+      if (hazard.end < vehicle.position || Math.abs(hazard.lane - lane) >= laneOverlapDistance(vehicle, hazard)) continue;
+      const gap = hazard.start - vehicle.position;
+      if (gap < closestGap) {
+        obstacle = hazard;
+        closestGap = gap;
+      }
+    }
+    return obstacle;
+  }
+
+  hasHazardSweepSpace(vehicle, targetLane) {
+    const minLane = Math.min(vehicle.lane, targetLane);
+    const maxLane = Math.max(vehicle.lane, targetLane);
+    for (const hazard of this.hazards) {
+      if (hazard.lane <= minLane - 0.78 || hazard.lane >= maxLane + 0.78) continue;
+      if (blocksLane(vehicle.lane, hazard.lane) && !blocksLane(targetLane, hazard.lane)) continue;
+      if (vehicle.position + 5.5 + vehicle.speed * 2 >= hazard.start &&
+          vehicle.position - vehicle.footprint - 6.5 <= hazard.end) return false;
+    }
+    return true;
+  }
+
+  hasSweepSpace(index, targetLane, urgent, leavingObstacle = null) {
+    const me = this.vehicles[index];
+    if (!this.hasHazardSweepSpace(me, targetLane)) return false;
+    const minLane = Math.min(me.lane, targetLane);
+    const maxLane = Math.max(me.lane, targetLane);
+    const minFront = urgent ? 2.5 : 5.5;
+    const minRear = urgent ? 2.5 : 6.5;
+    const myBody = me.footprint;
+
+    for (let j = index - 1; j >= 0; j--) {
+      const other = this.vehicles[j];
+      if (other.exiting || (other.merging && other.mergeProgress < 0.7)) continue;
+      if (other.position - me.position > Math.max(30, MAX_TRUCK_LENGTH * CAR_DRAW_SCALE + minFront + me.speed * 2)) break;
+      const overlap = laneOverlapDistance(me, other);
+      if (other === leavingObstacle && Math.abs(other.lane - targetLane) >= overlap) continue;
+      const overlapsSweep = other.lane > minLane - overlap && other.lane < maxLane + overlap;
+      if (!overlapsSweep) continue;
+      const gap = other.position - other.footprint - me.position;
+      // Reserve two seconds of closing distance during a lane change.
+      const requiredGap = minFront + Math.max(0, me.speed - other.speed) * 2;
+      if (gap < requiredGap) return false;
+    }
+
+    for (let j = index + 1; j < this.vehicles.length; j++) {
+      const other = this.vehicles[j];
+      if (other.exiting || (other.merging && other.mergeProgress < 0.7)) continue;
+      if (me.position - other.position > Math.max(30, myBody + minRear + kmh(160) * 2)) break;
+      const overlap = laneOverlapDistance(me, other);
+      const overlapsSweep = other.lane > minLane - overlap && other.lane < maxLane + overlap;
+      if (!overlapsSweep) continue;
+      const gap = me.position - myBody - other.position;
+      const requiredGap = minRear + Math.max(0, other.speed - me.speed) * 2;
+      if (gap < requiredGap) return false;
+    }
+
+    return true;
+  }
+
+  nearActiveCrash(s, crashes) {
+    for (const w of crashes) {
+      if (Math.abs(s - w.position) < RUBBERNECK_RADIUS) return true;
+    }
+    return false;
+  }
+
+  triggerCrash(rear, front) {
+    const newlyCrashed = !rear.crashed || !front.crashed;
+    rear.crashInCollision();
+    front.crashInCollision();
+    rear.position = Math.min(rear.position, front.position - front.footprint - 0.3);
+    if (newlyCrashed) this.crashCount++;
+  }
+
+  recordTripCompletion(vehicle) {
+    this.completedTimes.push(this.time);
+    this.completedDelaySum += vehicle.delaySec;
+    this.completedTripStats.avgSpeedSum += vehicle.trip.averageSpeed ?? 0;
+    this.completedTripStats.maxSpeedSum += vehicle.trip.maxSpeed;
+    this.completedTripStats.timeSum += vehicle.trip.time;
+    this.completedTripStats.stoppedSum += vehicle.trip.stoppedTime;
+    this.completedCount++;
+  }
+
+  step(dt) {
+    this.time += dt;
+    this.spawnAccum += Number(this.controls.spawnRate.value) * dt;
+    while (this.spawnAccum >= 1) {
+      this.spawnAccum -= 1;
+      this.spawnMainCar();
+    }
+    this.rampAccum += Number(this.controls.rampRate.value) * dt;
+    while (this.rampAccum >= 1) {
+      this.rampAccum -= 1;
+      this.spawnOnRampCar();
+    }
+
+    const startPositions = new Map(this.vehicles.map((car) => [car.id, car.position]));
+    this.vehicles.sort((a, b) => b.position - a.position);
+    const activeCrashes = [];
+    for (const c of this.vehicles) {
+      c.flashing = false;
+      if (c.crashed) activeCrashes.push(c);
+    }
+
+    const emergencyVehicles = this.vehicles.filter((c) => c.archetype === "emergency" && !c.crashed);
+    for (let index = 0; index < this.vehicles.length; index++) {
+      this.updateVehicle(index, dt, activeCrashes, emergencyVehicles);
+    }
+
+    for (const vehicle of this.vehicles) {
+      vehicle.advancePosition(dt);
+    }
+    this.resolveCollisions();
+    this.updateTrips(dt, startPositions);
+  }
+
+  updateVehicle(index, dt, activeCrashes, emergencyVehicles) {
+    const vehicle = this.vehicles[index];
+
+    if (vehicle.advanceSpecialState(dt)) return;
+
+    const leader = this.findLeader(index);
+    const gap = leader ? (leader.position - leader.footprint - vehicle.position) : Infinity;
+    const safeGap = this.updateDrivingSpeed(vehicle, leader, gap, dt, activeCrashes);
+    this.chooseLane(index, leader, gap, safeGap, emergencyVehicles);
+  }
+
+  updateDrivingSpeed(vehicle, leader, gap, dt, activeCrashes) {
+    const leaderSpeed = leader ? leader.speed : vehicle.cruiseSpeed;
+
+    let targetSpeed = vehicle.cruiseSpeed;
+
+    if (activeCrashes.length > 0 && this.nearActiveCrash(vehicle.position, activeCrashes)) {
+      targetSpeed = Math.min(targetSpeed, kmh(52));
+    }
+
+    if (vehicle.brakeTapTimer > 0) {
+      vehicle.brakeTapTimer = Math.max(0, vehicle.brakeTapTimer - dt);
+      targetSpeed *= 0.52;
+    } else if (vehicle.archetype === "distracted" && vehicle.position > 250 && Math.random() < 0.06 * dt) {
+      vehicle.brakeTapTimer = 0.65 + Math.random() * 0.7;
+    }
+
+    const lateReaction =
+      vehicle.archetype === "distracted" &&
+      vehicle.position > 300 &&
+      leader &&
+      leader.speed < 4 &&
+      gap > 22 &&
+      gap < 48;
+
+    const safeGap = 2.8 + vehicle.speed * vehicle.headway;
+    if (!lateReaction && gap < safeGap * 2.4) {
+      const matchSpeed = leaderSpeed + (gap - safeGap) * 0.95;
+      targetSpeed = Math.min(targetSpeed, Math.max(0, matchSpeed));
+    }
+    if (leader && !lateReaction) {
+      const brakingDistance = Math.max(0, gap - 2.8 - vehicle.speed * 0.6);
+      const safeSpeed = Math.sqrt(leaderSpeed * leaderSpeed + 2 * 4.5 * brakingDistance);
+      targetSpeed = Math.min(targetSpeed, safeSpeed);
+    }
+
+    const requestedAcceleration = (targetSpeed - vehicle.speed) * 1.55;
+    vehicle.accel = Math.max(-9.5, Math.min(2.7, requestedAcceleration));
+    vehicle.speed = Math.max(0, vehicle.speed + vehicle.accel * dt);
+
+    if (vehicle.cruiseSpeed > 0.5 && vehicle.speed < vehicle.cruiseSpeed) {
+      vehicle.delaySec += (1 - vehicle.speed / vehicle.cruiseSpeed) * dt;
+    }
+
+    if (leader && !leader.crashed && vehicle.archetype === "flusher" && gap < 75 && leader.speed < vehicle.cruiseSpeed - 1.5) {
+      vehicle.flashing = true;
+      leader.yieldTimer = 3.5;
+      if (leader.yieldLane === null) {
+        leader.yieldLane = Math.max(0, Math.round(leader.lane) - 1);
+      }
+    }
+
+    if (vehicle.yieldTimer > 0) {
+      vehicle.yieldTimer = Math.max(0, vehicle.yieldTimer - dt);
+      if (vehicle.yieldTimer === 0) {
+        vehicle.yieldLane = null;
+      }
+    }
+    if (vehicle.wakeTimer > 0) {
+      vehicle.wakeTimer = Math.max(0, vehicle.wakeTimer - dt);
+    }
+
+    return safeGap;
+  }
+
+  chooseLane(index, leader, gap, safeGap, emergencyVehicles) {
+    const vehicle = this.vehicles[index];
+    const lookAhead = Number(this.controls.lookAhead.value);
+    let avoidance = vehicle.avoidance;
+    if (avoidance) {
+      const obstacle = avoidance.obstacle;
+      const stillPresent = obstacle.isHazard ? this.hazards.includes(obstacle) : this.vehicles.includes(obstacle);
+      if (!stillPresent || obstacle.exiting || (!obstacle.isHazard && !obstacle.crashed && obstacle.speed > kmh(10)) ||
+          Math.abs(obstacle.lane - avoidance.lane) >= 0.78 ||
+          vehicle.position - vehicle.footprint > obstacle.position + 5) {
+        vehicle.avoidance = avoidance = null;
+      }
+    }
+    if (avoidance && !this.findObstacleAhead(index, avoidance.targetLane, lookAhead)) {
+      vehicle.targetLane = this.hasSweepSpace(index, avoidance.targetLane, true, avoidance.obstacle)
+        ? avoidance.targetLane : vehicle.lane;
+      return;
+    }
+    const obstacle = this.findObstacleAhead(index, vehicle.lane, lookAhead);
+    if (obstacle) {
+      const alternatives = [0, 1, 2]
+        .filter((lane) => Math.abs(lane - vehicle.lane) <= 1.01 && !blocksLane(lane, obstacle.lane))
+        .sort((a, b) => Math.abs(a - vehicle.lane) - Math.abs(b - vehicle.lane) ||
+          Math.abs(a - vehicle.preferredLane) - Math.abs(b - vehicle.preferredLane));
+      const next = alternatives.find((lane) =>
+        !this.findObstacleAhead(index, lane, lookAhead) && this.hasSweepSpace(index, lane, true, obstacle));
+      vehicle.avoidance = next === undefined ? null : { obstacle, lane: obstacle.lane, targetLane: next };
+      vehicle.targetLane = next ?? vehicle.lane;
+      return;
+    }
+    vehicle.avoidance = null;
+    const blocked = leader !== null && gap < safeGap * 1.6 && (leader.crashed || leader.speed < vehicle.cruiseSpeed - 2);
+    const distToExit = vehicle.targetExitS !== null ? vehicle.targetExitS - vehicle.position : Infinity;
+    let desired = vehicle.targetLane;
+    let urgent = false;
+
+    const approachingEmergency = vehicle.archetype !== "emergency" && emergencyVehicles.find((emergency) =>
+      emergency.position < vehicle.position && vehicle.position - emergency.position < 120 && Math.abs(emergency.lane - vehicle.lane) < 1.1
+    );
+    if (approachingEmergency) {
+      desired = approachingEmergency.lane >= 1.5 ? 1
+        : approachingEmergency.lane <= 0.5 ? 1
+        : vehicle.lane >= approachingEmergency.lane ? 2 : 0;
+      urgent = true;
+    } else if (vehicle.archetype === "lateExiter" && distToExit > -25 && distToExit < 165) {
+      desired = 0;
+      urgent = true;
+      if (vehicle.lane < 0.35 && distToExit <= 25 && distToExit >= -35) {
+        vehicle.exiting = true;
+        vehicle.exitStartS = vehicle.position;
+        vehicle.exitProgress = 0;
+        return;
+      }
+    } else if (vehicle.archetype === "straddler") {
+      if (vehicle.yieldTimer > 0) vehicle.wakeTimer = 3.0;
+      desired = vehicle.wakeTimer > 0
+        ? 1.0
+        : 1.45 + 0.14 * Math.sin(this.time * 0.22 + vehicle.seed);
+    } else if (vehicle.yieldTimer > 0 && vehicle.yieldLane !== null) {
+      desired = vehicle.yieldLane;
+      urgent = true;
+    } else if (leader && leader.crashed && gap < 70 && vehicle.archetype !== "flusher" && vehicle.archetype !== "emergency") {
+      const cur = Math.round(vehicle.lane);
+      desired = cur > 0 ? cur - 1 : 1;
+      urgent = true;
+    } else if (vehicle.archetype === "middleCamper") {
+      desired = 1;
+    } else if (vehicle.archetype === "truck" && Math.abs(vehicle.lane - vehicle.preferredLane) > 0.01) {
+      desired = vehicle.lane > vehicle.preferredLane
+        ? Math.max(vehicle.preferredLane, Math.ceil(vehicle.lane) - 1)
+        : Math.min(vehicle.preferredLane, Math.floor(vehicle.lane) + 1);
+    } else if (vehicle.archetype === "flusher" || vehicle.archetype === "emergency") {
+      // Finish the current maneuver before choosing another lane.
+      if (Math.abs(vehicle.targetLane - vehicle.lane) > 0.01) {
+        desired = vehicle.targetLane;
+      } else if (blocked) {
+        const divider = vehicle.lane >= 1 ? 1.5 : 0.5;
+        if (Math.abs(vehicle.lane - divider) > 0.01 && this.hasSweepSpace(index, divider, true)) {
+          desired = divider;
+          vehicle.filterLeaderId = leader.id;
+          urgent = true;
+        } else if (Math.abs(vehicle.lane - divider) <= 0.01) {
+          const adjacent = [Math.ceil(divider), Math.floor(divider)];
+          desired = adjacent.find((lane) => this.hasSweepSpace(index, lane, true)) ?? divider;
+          if (desired !== divider) vehicle.filterLeaderId = null;
+          urgent = true;
+        }
+      } else {
+        const filterLeader = this.vehicles.find((car) => car.id === vehicle.filterLeaderId && !car.exiting);
+        if (filterLeader && vehicle.position - vehicle.footprint <= filterLeader.position + 5) {
+          desired = vehicle.targetLane;
+        } else {
+          vehicle.filterLeaderId = null;
+          desired = vehicle.preferredLane;
+        }
+      }
+    } else if (blocked) {
+      if (Math.round(vehicle.lane) < 2) {
+        desired = Math.min(2, Math.round(vehicle.lane) + 1);
+      }
+    } else {
+      desired = vehicle.preferredLane;
+    }
+
+    if (Math.abs(desired - vehicle.lane) > 0.01) {
+      if (vehicle.archetype === "straddler"
+        ? this.hasHazardSweepSpace(vehicle, desired)
+        : this.hasSweepSpace(index, desired, urgent)) {
+        vehicle.targetLane = desired;
+      } else if (approachingEmergency || (vehicle.yieldTimer > 0 && vehicle.yieldLane !== null)) {
+        vehicle.targetLane = vehicle.lane;
+      }
+    }
+  }
+
+  resolveCollisions() {
+    this.vehicles.sort((a, b) => b.position - a.position);
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const rear = this.vehicles[i];
+      if (rear.exiting || (rear.merging && rear.mergeProgress < 0.7) || rear.crashed) continue;
+      const leader = this.findLeader(i);
+      if (!leader) continue;
+      if (rear.merging && !leader.isHazard) continue;
+      const maxRearS = leader.position - leader.footprint - 0.3;
+      if (rear.position > maxRearS) {
+        const closingSpeed = rear.speed - leader.speed;
+        rear.position = maxRearS;
+        if (leader.isHazard && closingSpeed > 7.5) {
+          rear.crashInCollision();
+          this.crashCount++;
+        } else if (!leader.isHazard && !rear.crashed && rear.position > 250 && (closingSpeed > 11.0 || (leader.crashed && closingSpeed > 7.5))) {
+          this.triggerCrash(rear, leader);
+        } else {
+          rear.speed = Math.min(rear.speed, leader.speed);
+        }
+      }
+    }
+  }
+
+  updateTrips(dt, startPositions) {
+    const kept = [];
+    for (const vehicle of this.vehicles) {
+      vehicle.trip.recordStep(dt, vehicle.position - startPositions.get(vehicle.id), vehicle.speed);
+      if (vehicle.crashed) {
+        kept.push(vehicle);
+        continue;
+      }
+      if (vehicle.exiting && vehicle.exitProgress >= 1.05) {
+        this.exitedCount++;
+        this.recordTripCompletion(vehicle);
+        continue;
+      }
+      if (vehicle.position >= ROAD_LENGTH + 20) {
+        this.recordTripCompletion(vehicle);
+        continue;
+      }
+      kept.push(vehicle);
+    }
+    this.vehicles = kept;
+
+    while (this.completedTimes.length > 0 && this.time - this.completedTimes[0] > 60) {
+      this.completedTimes.shift();
+    }
+  }
+}
+
+const simulation = new TrafficSimulation(ui);

@@ -1,0 +1,318 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const vm = require("node:vm");
+
+function controls() {
+  const elements = new Map();
+  const document = {
+    activeElement: null,
+    listeners: {},
+    addEventListener(type, handler) { this.listeners[type] = handler; },
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, new Element(id));
+      return elements.get(id);
+    }
+  };
+  class Element {
+    constructor(id) {
+      this.id = id;
+      this.listeners = {};
+      this.attributes = {};
+      this.classList = { add() {}, remove() {}, toggle() {} };
+      this.style = {};
+      this.value = "550";
+      this.hidden = id === "vehicleMenu" || id === "roadMenuActions";
+      this.disabled = false;
+    }
+    addEventListener(type, handler) { this.listeners[type] = handler; }
+    emit(type, properties = {}) {
+      const event = { target: this, preventDefault() { this.defaultPrevented = true; }, ...properties };
+      this.listeners[type](event);
+      return event;
+    }
+    focus() { document.activeElement = this; }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    setPointerCapture() {}
+    closest() { return null; }
+    contains(target) { return target === this; }
+    getBoundingClientRect() { return { left: 0, top: 0, bottom: 280, width: 550, height: 280 }; }
+    querySelectorAll() {
+      return ["menuFollowBtn", "menuBrakeBtn", "menuCrashBtn", "menuDeleteBtn"]
+        .map((id) => document.getElementById(id)).filter((item) => !item.disabled);
+    }
+    querySelector() { return document.getElementById("roadPolice"); }
+  }
+  const ui = new Proxy({}, { get: (_, id) => document.getElementById(id) });
+  const window = { innerWidth: 1000, innerHeight: 800, devicePixelRatio: 1, addEventListener() {} };
+  const car = {
+    id: 1, position: 150, lane: 2, footprint: 6.5, speed: 10, cruiseSpeed: 20,
+    length: 4.5, archetype: "normal", headway: 1, preferredLane: 2,
+    crashed: false, trip: { averageSpeed: null, maxSpeed: 10, time: 0, stoppedTime: 0 },
+    toggleWreck() { this.crashed = !this.crashed; return this.crashed; }
+  };
+  const simulation = {
+    vehicles: [car], hazards: [], crashCount: 0,
+    isHazardAreaOccupied(start, end, lane) {
+      return this.vehicles.some((vehicle) => Math.abs(vehicle.lane - lane) < 0.78 &&
+        vehicle.position >= start - 5 && vehicle.position - vehicle.footprint <= end + 5);
+    },
+    addHazard(type, start, end, lane) {
+      if (this.isHazardAreaOccupied(Math.min(start, end), Math.max(start, end), lane)) return false;
+      this.hazards.push({ id: this.hazards.length + 1, type, start: Math.min(start, end), end: Math.max(start, end), lane });
+      return true;
+    },
+    resizeClosure(id, start, end) {
+      const hazard = this.hazards.find((item) => item.id === id && item.type === "closure");
+      if (!hazard || (start < hazard.start && this.isHazardAreaOccupied(start, hazard.start, hazard.lane)) ||
+        (end > hazard.end && this.isHazardAreaOccupied(hazard.end, end, hazard.lane))) return false;
+      hazard.start = start;
+      hazard.end = end;
+      return true;
+    },
+    hasClearanceAt(position, lane, gap) {
+      return this.vehicles.every((vehicle) => Math.abs(vehicle.position - position) >= gap ||
+        Math.abs(vehicle.lane - lane) >= 0.78);
+    }
+  };
+  const Vehicle = {
+    createEmergency(position, lane, type) {
+      return { ...car, id: 2, position, lane, emergencyType: type, archetype: "emergency" };
+    },
+    createWreck(position, lane) {
+      return { ...car, id: 2, position, lane, crashed: true };
+    }
+  };
+  const context = vm.createContext({
+    document, window, ui, simulation, Vehicle, canvas: document.getElementById("road"),
+    minimap: document.getElementById("minimap"), ctx: { setTransform() {} },
+    mctx: { setTransform() {} }, ROAD_LENGTH: 10000, MIN_VIEW_SPAN: 250, MAX_VIEW_SPAN: 1500, PREFILL_COUNT: 260,
+    cameraS: 0, viewSpan: 550, selectedId: null, followCamera: false,
+    paused: false, heatmapMode: false,
+    kmh: (speed) => speed / 3.6
+  });
+  vm.runInContext(readFileSync(join(__dirname, "../js/controls.js"), "utf8"), context);
+  return { context, document, car, ui, simulation };
+}
+
+test("toolbar toggles update their labels even when an icon is clicked", () => {
+  const { context, document, ui } = controls();
+  const pause = document.getElementById("toggleBtn");
+  pause.emit("click", { target: {} });
+  assert.equal(context.paused, true);
+  assert.equal(pause.title, "Resume simulation");
+  assert.equal(pause.attributes["aria-label"], "Resume simulation");
+  pause.emit("click", { target: {} });
+  assert.equal(context.paused, false);
+  assert.equal(pause.title, "Pause simulation");
+
+  ui.heatmapBtn.emit("click", { target: {} });
+  assert.equal(context.heatmapMode, true);
+  assert.match(ui.heatmapBtn.attributes["aria-label"], /speed heatmap/);
+  ui.heatmapBtn.emit("click", { target: {} });
+  assert.equal(context.heatmapMode, false);
+  assert.match(ui.heatmapBtn.attributes["aria-label"], /archetype/);
+});
+
+test("right-click vehicle actions target the clicked vehicle and dismiss safely", () => {
+  const { context, document, car, ui, simulation } = controls();
+  const event = document.getElementById("road").emit("contextmenu", {
+    clientX: 147, clientY: 36 + 178 / 6
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(context.selectedId, car.id);
+  assert.equal(context.followCamera, false);
+  assert.equal(ui.vehicleMenu.hidden, false);
+  assert.equal(document.activeElement, ui.menuFollowBtn);
+
+  ui.menuBrakeBtn.emit("click");
+  assert.equal(car.brakeTapTimer, 1.4);
+  assert.equal(ui.vehicleMenu.hidden, true);
+
+  ui.vehicleActionsBtn.emit("click");
+  ui.menuCrashBtn.emit("click");
+  assert.equal(car.crashed, true);
+  assert.equal(simulation.crashCount, 1);
+  ui.vehicleActionsBtn.emit("click");
+  assert.equal(ui.menuBrakeBtn.disabled, true);
+  assert.equal(ui.menuCrashBtn.textContent, "Clear wreck");
+  ui.menuCrashBtn.emit("click");
+  assert.equal(car.crashed, false);
+
+  ui.vehicleActionsBtn.emit("click");
+  document.listeners.keydown({ key: "Escape", preventDefault() {} });
+  assert.equal(ui.vehicleMenu.hidden, true);
+  assert.equal(document.activeElement, ui.vehicleActionsBtn);
+
+  ui.vehicleActionsBtn.emit("click");
+  ui.menuDeleteBtn.emit("click");
+  assert.equal(simulation.vehicles.length, 0);
+  assert.equal(context.selectedId, null);
+});
+
+test("a menu closes when its vehicle disappears and off-road right clicks are untouched", () => {
+  const { context, document, ui, simulation } = controls();
+  const road = document.getElementById("road");
+  const empty = road.emit("contextmenu", { clientX: 500, clientY: 10 });
+  assert.equal(empty.defaultPrevented, undefined);
+  road.emit("contextmenu", { clientX: 147, clientY: 36 + 178 / 6 });
+  simulation.vehicles = [];
+  vm.runInContext("syncInspector()", context);
+  assert.equal(ui.vehicleMenu.hidden, true);
+});
+
+test("the minimap window moves and resizes within highway and zoom limits", () => {
+  const { context, document } = controls();
+  const map = document.getElementById("minimap");
+  function drag(from, to) {
+    map.emit("pointerdown", { button: 0, pointerId: 1, clientX: from });
+    map.emit("pointermove", { pointerId: 1, clientX: to });
+    map.emit("pointerup", { pointerId: 1 });
+  }
+  drag(15, 70);
+  assert.equal(context.cameraS, 1000);
+  drag(55, 35);
+  assert.equal(context.cameraS, 636.3636363636364);
+  assert.equal(context.cameraS + context.viewSpan, 1550);
+  drag((1550 / 10000) * 550, 550);
+  assert.equal(context.viewSpan, 1500);
+  drag(context.cameraS / 10000 * 550, 550);
+  assert.equal(context.viewSpan, 250);
+  map.emit("keydown", { key: "Home", preventDefault() {} });
+  assert.equal(context.cameraS, 0);
+  map.emit("keydown", { key: "End", preventDefault() {} });
+  assert.equal(context.cameraS + context.viewSpan, 10000);
+});
+
+test("emergency placement uses a nearby safe gap or reports when none exists", () => {
+  const { context, ui, simulation } = controls();
+  vm.runInContext('deployEmergencyAt({position: 150, lane: 2}, "fire")', context);
+  assert.equal(simulation.vehicles.length, 2);
+  assert.ok(Math.abs(simulation.vehicles[1].position - 150) >= 30);
+  assert.match(ui.placementStatus.textContent, /safe gap/);
+
+  simulation.vehicles = [100, 150, 200].map((position, id) => ({ id, position, lane: 2 }));
+  vm.runInContext('deployEmergencyAt({position: 150, lane: 2}, "police")', context);
+  assert.equal(simulation.vehicles.length, 3);
+  assert.match(ui.placementStatus.textContent, /No safe space/);
+});
+
+test("the road context menu deploys the chosen emergency vehicle", () => {
+  const { document, ui, simulation } = controls();
+  const event = document.getElementById("road").emit("contextmenu", {
+    clientX: 400, clientY: 36 + 178 / 6
+  });
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(ui.roadMenuActions.hidden, false);
+  assert.equal(ui.vehicleMenuActions.hidden, true);
+  ui.roadMenuActions.emit("click", {
+    target: { closest: () => ({ dataset: { emergency: "ambulance" } }) }
+  });
+  assert.equal(simulation.vehicles[1].emergencyType, "ambulance");
+  assert.equal(simulation.vehicles[1].position, 400);
+  assert.equal(ui.vehicleMenu.hidden, true);
+});
+
+test("the road context menu places a wreck at the chosen divider", () => {
+  const { document, ui, simulation } = controls();
+  document.getElementById("road").emit("contextmenu", {
+    clientX: 400, clientY: 36 + 178 / 3
+  });
+  ui.menuPlaceWreckBtn.emit("click");
+  assert.equal(simulation.vehicles[1].position, 400);
+  assert.equal(simulation.vehicles[1].lane, 1.5);
+  assert.equal(simulation.vehicles[1].crashed, true);
+  assert.equal(simulation.crashCount, 1);
+  assert.equal(ui.vehicleMenu.hidden, true);
+  assert.equal(ui.placementStatus.textContent, "Wreck placed.");
+});
+
+test("drawing a closure and removing it from its context menu", () => {
+  const { document, ui, simulation } = controls();
+  const road = document.getElementById("road");
+  road.emit("contextmenu", { clientX: 400, clientY: 36 + 178 / 6 });
+  ui.menuDrawClosureBtn.emit("click");
+  road.emit("pointerdown", { button: 0, pointerId: 1, clientX: 300, clientY: 36 + 178 / 6 });
+  road.emit("pointermove", { pointerId: 1, clientX: 400 });
+  road.emit("pointerup", { pointerId: 1 });
+  assert.equal(simulation.hazards.length, 1);
+  assert.deepEqual(simulation.hazards[0], { id: 1, type: "closure", start: 300, end: 400, lane: 2 });
+  road.emit("contextmenu", { clientX: 350, clientY: 36 + 178 / 6 });
+  assert.equal(ui.menuRemoveHazardBtn.hidden, false);
+  ui.menuRemoveHazardBtn.emit("click");
+  assert.equal(simulation.hazards.length, 0);
+});
+
+test("closure handles resize both ends without changing the hazard until release", () => {
+  const { context, document, simulation } = controls();
+  const road = document.getElementById("road");
+  simulation.addHazard("closure", 300, 400, 2);
+  const hazard = simulation.hazards[0];
+  const y = 36 + 178 / 6;
+  road.emit("pointermove", { clientX: 300, clientY: y });
+  assert.equal(road.style.cursor, "ew-resize");
+  road.emit("pointerdown", { button: 0, pointerId: 1, clientX: 300, clientY: y });
+  road.emit("pointermove", { pointerId: 1, clientX: 250 });
+  assert.equal(hazard.start, 300);
+  assert.equal(vm.runInContext("closureDraft.start", context), 250);
+  road.emit("pointerup", { pointerId: 1 });
+  assert.equal(hazard.start, 250);
+  road.emit("pointerdown", { button: 0, pointerId: 2, clientX: 400, clientY: y });
+  road.emit("pointermove", { pointerId: 2, clientX: 500 });
+  road.emit("pointerup", { pointerId: 2 });
+  assert.equal(hazard.end, 500);
+  road.emit("pointerdown", { button: 0, pointerId: 3, clientX: 500, clientY: y });
+  road.emit("pointermove", { pointerId: 3, clientX: 200 });
+  road.emit("pointerup", { pointerId: 3 });
+  assert.equal(hazard.end, 260);
+});
+
+test("closure resize rejects occupied extensions and can be cancelled", () => {
+  const { document, ui, simulation } = controls();
+  const road = document.getElementById("road");
+  simulation.addHazard("closure", 300, 400, 2);
+  const hazard = simulation.hazards[0];
+  const y = 36 + 178 / 6;
+  road.emit("pointerdown", { button: 0, pointerId: 1, clientX: 300, clientY: y });
+  road.emit("pointermove", { pointerId: 1, clientX: 100 });
+  road.emit("pointerup", { pointerId: 1 });
+  assert.equal(hazard.start, 300);
+  assert.match(ui.placementStatus.textContent, /vehicle/);
+  road.emit("pointerdown", { button: 0, pointerId: 2, clientX: 400, clientY: y });
+  road.emit("pointermove", { pointerId: 2, clientX: 500 });
+  document.listeners.keydown({ key: "Escape", preventDefault() {} });
+  road.emit("pointerup", { pointerId: 2 });
+  assert.equal(hazard.end, 400);
+  assert.match(ui.placementStatus.textContent, /cancelled/);
+});
+
+test("road menu places an obstruction and clears hazards without removing vehicles", () => {
+  const { document, ui, simulation } = controls();
+  const road = document.getElementById("road");
+  road.emit("contextmenu", { clientX: 400, clientY: 36 + 178 / 6 });
+  ui.menuPlaceObstructionBtn.emit("click");
+  assert.equal(simulation.hazards[0].type, "obstruction");
+  road.emit("contextmenu", { clientX: 450, clientY: 36 + 178 / 6 });
+  ui.menuClearHazardsBtn.emit("click");
+  assert.equal(simulation.hazards.length, 0);
+  assert.equal(simulation.vehicles.length, 1);
+});
+
+test("short or occupied closures are rejected and drawing can be cancelled", () => {
+  const { document, ui, simulation } = controls();
+  const road = document.getElementById("road");
+  road.emit("contextmenu", { clientX: 400, clientY: 36 + 178 / 6 });
+  ui.menuDrawClosureBtn.emit("click");
+  road.emit("pointerdown", { button: 0, pointerId: 1, clientX: 300, clientY: 36 + 178 / 6 });
+  road.emit("pointermove", { pointerId: 1, clientX: 305 });
+  road.emit("pointerup", { pointerId: 1 });
+  assert.match(ui.placementStatus.textContent, /at least 10 m/);
+  road.emit("pointerdown", { button: 0, pointerId: 1, clientX: 100, clientY: 36 + 178 / 6 });
+  road.emit("pointermove", { pointerId: 1, clientX: 200 });
+  road.emit("pointerup", { pointerId: 1 });
+  assert.equal(simulation.hazards.length, 0);
+  assert.match(ui.placementStatus.textContent, /on a vehicle/);
+  document.listeners.keydown({ key: "Escape", preventDefault() {} });
+  assert.match(ui.placementStatus.textContent, /cancelled/);
+});

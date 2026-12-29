@@ -1,0 +1,427 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const vm = require("node:vm");
+
+function simulation() {
+  const context = vm.createContext({
+    ROAD_LENGTH: 10000,
+    EXITS: [{ position: 8800 }],
+    ON_RAMPS: [{ position: 2250 }],
+    CAR_DRAW_SCALE: 1.45,
+    MAX_TRUCK_LENGTH: 18,
+    RAMP_LENGTH: 85,
+    RUBBERNECK_RADIUS: 75,
+    ui: { spawnRate: { value: 0 }, rampRate: { value: 0 }, lookAhead: { value: 250 } },
+    syncInspector() {}
+  });
+  vm.runInContext(readFileSync(join(__dirname, "../js/vehicle.js"), "utf8"), context);
+  vm.runInContext(readFileSync(join(__dirname, "../js/simulation.js"), "utf8"), context);
+  context.Vehicle = vm.runInContext("Vehicle", context);
+  context.simulation = vm.runInContext("simulation", context);
+  return context;
+}
+
+test("closure resizing validates boundaries and keeps vehicles out of new sections", () => {
+  const sim = simulation();
+  const road = sim.simulation;
+  const car = sim.Vehicle.create(800, "normal", 2);
+  road.vehicles = [car];
+  assert.equal(road.addHazard("closure", 1000, 1100, 2), true);
+  const hazard = road.hazards[0];
+  assert.equal(road.resizeClosure(hazard.id, 900, 1200), true);
+  assert.deepEqual([hazard.start, hazard.end], [900, 1200]);
+  assert.equal(road.resizeClosure(hazard.id, 700, 1200), false);
+  assert.equal(road.resizeClosure(hazard.id, -1, 1200), false);
+  assert.equal(road.resizeClosure(hazard.id, 900, 905), false);
+  assert.equal(road.resizeClosure(hazard.id, 900, 10001), false);
+  assert.deepEqual([hazard.start, hazard.end], [900, 1200]);
+  assert.equal(road.resizeClosure(hazard.id, 1050, 1100), true);
+  assert.deepEqual([hazard.start, hazard.end], [1050, 1100]);
+});
+
+test("flushers pass a slower vehicle between lanes and return after clearing it", () => {
+  const sim = simulation();
+  const leader = sim.Vehicle.create(1040, "normal", 2);
+  const flusher = sim.Vehicle.create(1000, "flusher", 2);
+  leader.cruiseSpeed = leader.speed = sim.kmh(65);
+  flusher.cruiseSpeed = flusher.speed = sim.kmh(140);
+  sim.simulation.vehicles = [leader, flusher];
+
+  let filtered = false;
+  for (let i = 0; i < 1800; i++) {
+    sim.simulation.step(1 / 60);
+    if (Math.abs(flusher.lane - 1.5) < 0.02) filtered = true;
+  }
+  assert.ok(filtered, "flusher should enter the divider");
+  assert.ok(flusher.position - flusher.footprint > leader.position, "flusher should pass the leader");
+  assert.ok(Math.abs(flusher.lane - 2) < 0.02, "flusher should return to its preferred lane");
+  assert.equal(flusher.crashed, false);
+  assert.equal(leader.crashed, false);
+});
+
+test("flushers continue between two slow lanes until they can safely merge back", () => {
+  const sim = simulation();
+  const slowHigh = sim.Vehicle.create(1040, "normal", 2);
+  const slowMiddle = sim.Vehicle.create(1040, "normal", 1);
+  const flusher = sim.Vehicle.create(1000, "flusher", 2);
+  slowHigh.cruiseSpeed = slowHigh.speed = sim.kmh(65);
+  slowMiddle.cruiseSpeed = slowMiddle.speed = sim.kmh(65);
+  flusher.cruiseSpeed = flusher.speed = sim.kmh(140);
+  sim.simulation.vehicles = [slowHigh, slowMiddle, flusher];
+
+  for (let i = 0; i < 1800; i++) sim.simulation.step(1 / 60);
+  assert.ok(flusher.position - flusher.footprint > slowHigh.position);
+  assert.ok(flusher.position - flusher.footprint > slowMiddle.position);
+  assert.ok(Math.abs(flusher.lane - 2) < 0.02);
+  assert.ok(sim.simulation.vehicles.every((car) => !car.crashed));
+});
+
+test("divider clearance does not allow passing through trucks or straddlers", () => {
+  const sim = simulation();
+  const flusher = sim.Vehicle.create(1000, "flusher", 1.5);
+  for (const archetype of ["normal", "truck", "straddler"]) {
+    const leader = sim.Vehicle.create(1010, archetype, 2);
+    sim.simulation.vehicles = [leader, flusher];
+    assert.equal(sim.simulation.findLeader(1) === leader, archetype !== "normal", archetype);
+  }
+});
+
+test("flusher cruise speeds exceed the 120 km/h highway limit", () => {
+  const sim = simulation();
+  for (let i = 0; i < 100; i++) {
+    const flusher = sim.Vehicle.create(0, "flusher", 2);
+    assert.ok(flusher.cruiseSpeed * 3.6 > 120);
+  }
+});
+
+test("wrecks remain stationary beyond the former timeout and survive a refill", () => {
+  const sim = simulation();
+  const front = sim.Vehicle.create(1020, "normal", 2);
+  const wreck = sim.Vehicle.create(1010, "normal", 2);
+  const beyondEnd = sim.Vehicle.create(10030, "normal", 1);
+  wreck.crashed = true;
+  beyondEnd.crashed = true;
+  sim.simulation.vehicles = [front, wreck, beyondEnd];
+  for (let i = 0; i < 3600; i++) sim.simulation.step(1 / 60);
+  assert.ok(sim.simulation.vehicles.includes(wreck));
+  assert.ok(sim.simulation.vehicles.includes(beyondEnd));
+  assert.equal(wreck.position, 1010);
+  sim.simulation.prefillHighway(0);
+  assert.ok(sim.simulation.vehicles.includes(wreck));
+  assert.ok(sim.simulation.vehicles.includes(beyondEnd));
+});
+
+test("emergency vehicles are manually constructed and traffic yields to them", () => {
+  const sim = simulation();
+  const emergency = sim.Vehicle.createEmergency(1000, 2, "fire");
+  const car = sim.Vehicle.create(1040, "normal", 2);
+  car.speed = car.cruiseSpeed = sim.kmh(40);
+  sim.simulation.vehicles = [car, emergency];
+  assert.equal(emergency.speed, 0);
+  assert.equal(emergency.length, 9);
+  for (let i = 0; i < 120; i++) sim.simulation.step(1 / 60);
+  assert.ok(car.lane < 2, "traffic should move aside");
+  assert.ok(emergency.position > 1000, "emergency vehicle should advance");
+  assert.equal(emergency.crashed, false);
+});
+
+test("manually placed wrecks stay stopped until cleared", () => {
+  const sim = simulation();
+  const wreck = sim.Vehicle.createWreck(1000, 1);
+  sim.simulation.vehicles = [wreck];
+  sim.simulation.step(1);
+  assert.equal(wreck.position, 1000);
+  assert.equal(wreck.trip.stoppedTime, 1);
+  wreck.toggleWreck();
+  assert.equal(wreck.crashed, false);
+  sim.simulation.step(1);
+  assert.ok(wreck.position > 1000);
+});
+
+test("changing a vehicle's archetype updates its physical and route settings", () => {
+  const sim = simulation();
+  const vehicle = sim.Vehicle.createEmergency(1000, 2, "fire");
+  vehicle.setArchetype("truck");
+  assert.equal(vehicle.length, 15);
+  assert.equal(vehicle.preferredLane, 0);
+  assert.equal(vehicle.emergencyType, undefined);
+  vehicle.setArchetype("lateExiter");
+  assert.equal(vehicle.length, 4.5);
+  assert.equal(vehicle.targetExitS, 8800);
+  vehicle.setArchetype("straddler");
+  assert.equal(vehicle.targetExitS, null);
+  assert.equal(vehicle.targetLane, 1.5);
+});
+
+test("a blocked truck moves back toward its preferred lane one lane at a time", () => {
+  const sim = simulation();
+  const leader = sim.Vehicle.create(1035, "normal", 2);
+  const truck = sim.Vehicle.create(1000, "truck", 2);
+  leader.cruiseSpeed = leader.speed = sim.kmh(40);
+  truck.cruiseSpeed = truck.speed = sim.kmh(80);
+  sim.simulation.vehicles = [leader, truck];
+  sim.simulation.step(1 / 60);
+  assert.equal(truck.targetLane, 1);
+  for (let i = 0; i < 360; i++) sim.simulation.step(1 / 60);
+  assert.ok(Math.abs(truck.lane) < 0.02);
+  assert.equal(truck.crashed, false);
+});
+
+test("a truck waits when the next lane is occupied", () => {
+  const sim = simulation();
+  const truck = sim.Vehicle.create(1000, "truck", 2);
+  const blocker = sim.Vehicle.create(1000, "normal", 1);
+  truck.speed = blocker.speed = 0;
+  sim.simulation.vehicles = [truck, blocker];
+  sim.simulation.step(1 / 60);
+  assert.equal(truck.lane, 2);
+  assert.equal(truck.targetLane, 2);
+});
+
+test("trip statistics track distance, peak speed and time stopped, including wrecks", () => {
+  const sim = simulation();
+  const car = sim.Vehicle.create(1000, "normal", 0);
+  car.speed = car.cruiseSpeed = car.trip.maxSpeed = 10;
+  sim.simulation.vehicles = [car];
+  sim.simulation.step(1);
+  sim.simulation.step(1);
+  car.crashed = true;
+  sim.simulation.step(1);
+  sim.simulation.step(1);
+  assert.equal(car.trip.time, 4);
+  assert.equal(car.trip.distance, 20);
+  assert.equal(car.trip.maxSpeed, 10);
+  assert.equal(car.trip.stoppedTime, 2);
+  assert.equal(car.trip.distance / car.trip.time * 3.6, 18);
+});
+
+test("completed trip averages include both departure routes and the final simulation step", () => {
+  const sim = simulation();
+  const highway = sim.Vehicle.create(10020, "normal", 0);
+  highway.speed = highway.cruiseSpeed = highway.trip.maxSpeed = 10;
+  const exit = sim.Vehicle.create(8000, "normal", 2);
+  exit.speed = exit.trip.maxSpeed = 20;
+  exit.exiting = true;
+  exit.exitStartS = exit.position - 90;
+  sim.simulation.vehicles = [highway, exit];
+  sim.simulation.step(1);
+  assert.equal(sim.simulation.completedCount, 2);
+  assert.equal(sim.simulation.exitedCount, 1);
+  assert.equal(sim.simulation.vehicles.length, 0);
+  assert.equal(highway.trip.time, 1);
+  assert.equal(exit.trip.time, 1);
+  assert.equal(sim.simulation.completedTripStats.timeSum, 2);
+  assert.equal(sim.simulation.completedTripStats.avgSpeedSum, highway.trip.distance + exit.trip.distance);
+  assert.equal(sim.simulation.completedTripStats.maxSpeedSum, 30);
+  assert.equal(sim.simulation.completedTripStats.stoppedSum, 0);
+  sim.simulation.step(1);
+  assert.equal(sim.simulation.completedCount, 2);
+});
+
+test("stopped time counts speeds below one km/h but not at the threshold", () => {
+  const sim = simulation();
+  const car = sim.Vehicle.create(1000, "normal", 0);
+  car.speed = car.cruiseSpeed = sim.kmh(0.9);
+  sim.simulation.vehicles = [car];
+  sim.simulation.step(1);
+  car.speed = car.cruiseSpeed = sim.kmh(1);
+  sim.simulation.step(1);
+  assert.equal(car.trip.stoppedTime, 1);
+});
+
+test("lane changes account for vehicles closing from either direction", () => {
+  const sim = simulation();
+  const car = sim.Vehicle.create(1000, "normal", 2);
+  const other = sim.Vehicle.create(1040, "normal", 1);
+  car.speed = 35;
+  other.speed = 10;
+  sim.simulation.vehicles = [other, car];
+  assert.equal(sim.simulation.hasSweepSpace(1, 1, false), false);
+  other.speed = 35;
+  assert.equal(sim.simulation.hasSweepSpace(1, 1, false), true);
+
+  other.position = 960;
+  car.speed = 10;
+  other.speed = 35;
+  sim.simulation.vehicles = [car, other];
+  assert.equal(sim.simulation.hasSweepSpace(0, 1, false), false);
+  other.speed = 10;
+  assert.equal(sim.simulation.hasSweepSpace(0, 1, false), true);
+});
+
+test("drivers brake early when closing quickly on a slower leader", () => {
+  const sim = simulation();
+  const leader = sim.Vehicle.create(1070, "normal", 2);
+  const car = sim.Vehicle.create(1000, "flusher", 2);
+  leader.speed = leader.cruiseSpeed = 5;
+  car.speed = car.cruiseSpeed = 30;
+  sim.simulation.vehicles = [leader, car];
+  sim.simulation.step(1 / 60);
+  assert.ok(car.accel < 0);
+});
+
+test("new vehicles wait for a safe gap before moving toward their preferred lane", () => {
+  const sim = simulation();
+  const car = sim.Vehicle.create(1000, "lateExiter", 0);
+  const blocker = sim.Vehicle.create(1000, "normal", 1);
+  car.speed = blocker.speed = 0;
+  sim.simulation.vehicles = [car, blocker];
+  sim.simulation.step(1 / 60);
+  assert.equal(car.targetLane, 0);
+  assert.equal(car.lane, 0);
+});
+
+test("an unavoidable high-speed collision can still cause a crash", () => {
+  const sim = simulation();
+  const leader = sim.Vehicle.create(1006.8, "normal", 2);
+  const car = sim.Vehicle.create(1000, "normal", 2);
+  leader.speed = leader.cruiseSpeed = 0;
+  car.speed = car.cruiseSpeed = 35;
+  sim.simulation.vehicles = [leader, car];
+  sim.simulation.step(1 / 60);
+  assert.equal(sim.simulation.crashCount, 1);
+  assert.ok(car.crashed && leader.crashed);
+});
+
+test("look-ahead distance controls early avoidance of closures and stopped traffic", () => {
+  for (const kind of ["closure", "stopped"]) {
+    const sim = simulation();
+    const road = sim.simulation;
+    const car = sim.Vehicle.create(1000, "normal", 2);
+    car.speed = car.cruiseSpeed = 30;
+    if (kind === "closure") {
+      road.addHazard("closure", 1200, 1300, 2);
+      road.vehicles = [car];
+    } else {
+      const stopped = sim.Vehicle.create(1206, "normal", 2);
+      stopped.speed = stopped.cruiseSpeed = 0;
+      road.vehicles = [stopped, car];
+    }
+    const index = road.vehicles.indexOf(car);
+    const leader = road.findLeader(index);
+    const gap = leader.position - leader.footprint - car.position;
+    sim.ui.lookAhead.value = 150;
+    road.chooseLane(index, leader, gap, 36, []);
+    assert.equal(car.targetLane, 2, kind);
+    sim.ui.lookAhead.value = 250;
+    road.chooseLane(index, leader, gap, 36, []);
+    assert.equal(car.targetLane, 1, kind);
+    for (let i = 0; i < 900 && car.position < 1320; i++) {
+      road.step(1 / 60);
+      if (car.position > 1100 && car.position < 1200) {
+        assert.ok(car.lane < 1.3, `${kind}: vehicle returned too early`);
+      }
+    }
+    assert.ok(car.position > 1200, `${kind}: vehicle failed to pass`);
+    assert.equal(car.crashed, false);
+  }
+});
+
+test("early avoidance waits for a safe adjacent gap, including beside a stopped leader", () => {
+  const sim = simulation();
+  const road = sim.simulation;
+  const stopped = sim.Vehicle.create(1040, "normal", 2);
+  stopped.speed = stopped.cruiseSpeed = 0;
+  const car = sim.Vehicle.create(1000, "normal", 2);
+  car.speed = car.cruiseSpeed = 30;
+  const adjacent = sim.Vehicle.create(1000, "normal", 1);
+  adjacent.speed = 30;
+  road.vehicles = [stopped, car, adjacent];
+  road.chooseLane(1, stopped, 1040 - stopped.footprint - 1000, 36, []);
+  assert.equal(car.targetLane, 2);
+  road.vehicles = [stopped, car];
+  road.chooseLane(1, stopped, 1040 - stopped.footprint - 1000, 36, []);
+  assert.equal(car.targetLane, 1);
+});
+
+test("avoidance is released when stopped traffic starts moving or a closure is removed", () => {
+  const sim = simulation();
+  const road = sim.simulation;
+  const car = sim.Vehicle.create(1000, "normal", 2);
+  const stopped = sim.Vehicle.create(1100, "normal", 2);
+  stopped.speed = 0;
+  road.vehicles = [stopped, car];
+  road.chooseLane(1, stopped, 90, 30, []);
+  assert.ok(car.avoidance);
+  stopped.speed = sim.kmh(20);
+  road.chooseLane(1, stopped, 90, 30, []);
+  assert.equal(car.avoidance, null);
+  road.vehicles = [car];
+  road.addHazard("closure", 1100, 1200, 2);
+  road.chooseLane(0, road.hazards[0], 100, 30, []);
+  assert.ok(car.avoidance);
+  road.hazards = [];
+  road.chooseLane(0, null, Infinity, 30, []);
+  assert.equal(car.avoidance, null);
+});
+
+test("vehicles avoid a closed lane and do not reenter it before its end", () => {
+  const sim = simulation();
+  assert.equal(sim.simulation.addHazard("closure", 1100, 1300, 2), true);
+  const car = sim.Vehicle.create(1000, "flusher", 2);
+  car.speed = car.cruiseSpeed = sim.kmh(100);
+  sim.simulation.vehicles = [car];
+  for (let i = 0; i < 1800 && car.position < 1320; i++) {
+    sim.simulation.step(1 / 60);
+    if (car.position > 1100 && car.position - car.footprint < 1300) {
+      assert.ok(Math.abs(car.lane - 2) >= 0.78, "vehicle entered the closure");
+    }
+  }
+  assert.ok(car.position > 1300, "vehicle should pass the closure");
+  assert.equal(car.crashed, false);
+});
+
+test("an obstruction stops traffic when adjacent lanes are blocked", () => {
+  const sim = simulation();
+  for (const lane of [0, 1, 2]) assert.equal(sim.simulation.addHazard("obstruction", 1100, 1105, lane), true);
+  const car = sim.Vehicle.create(1000, "normal", 1);
+  car.speed = car.cruiseSpeed = sim.kmh(60);
+  sim.simulation.vehicles = [car];
+  for (let i = 0; i < 1800; i++) sim.simulation.step(1 / 60);
+  assert.ok(car.position < 1100);
+  assert.ok(car.speed < sim.kmh(1));
+  assert.equal(car.crashed, false);
+  assert.equal(sim.simulation.hazards.length, 3);
+  sim.simulation.hazards = [];
+  for (let i = 0; i < 600; i++) sim.simulation.step(1 / 60);
+  assert.ok(car.position > 1105, "vehicle should resume after hazards are cleared");
+});
+
+test("hazards cannot be placed on vehicles and persist through refill", () => {
+  const sim = simulation();
+  const car = sim.Vehicle.create(1000, "normal", 1);
+  sim.simulation.vehicles = [car];
+  assert.equal(sim.simulation.addHazard("closure", 990, 1100, 1), false);
+  assert.equal(sim.simulation.addHazard("closure", 1200, 1400, 1), true);
+  assert.equal(sim.simulation.hasClearanceAt(1300, 1, 10), false);
+  sim.simulation.prefillHighway(0);
+  assert.equal(sim.simulation.hazards.length, 1);
+  sim.simulation.clearRoad();
+  assert.equal(sim.simulation.hazards.length, 0);
+});
+
+test("an unavoidable collision with an obstruction crashes the vehicle without removing the hazard", () => {
+  const sim = simulation();
+  sim.simulation.addHazard("obstruction", 1006, 1011, 1);
+  const car = sim.Vehicle.create(1005.5, "normal", 1);
+  car.speed = car.cruiseSpeed = 35;
+  sim.simulation.vehicles = [car];
+  sim.simulation.step(1 / 60);
+  assert.equal(car.crashed, true);
+  assert.equal(sim.simulation.crashCount, 1);
+  assert.equal(sim.simulation.hazards.length, 1);
+  assert.ok(car.position < 1006);
+});
+
+test("a vehicle already moving away from a closed lane can finish the nearest safe merge", () => {
+  const sim = simulation();
+  sim.simulation.addHazard("closure", 1050, 1150, 0);
+  const car = sim.Vehicle.create(1000, "flusher", 0.6);
+  car.speed = car.cruiseSpeed = sim.kmh(100);
+  sim.simulation.vehicles = [car];
+  sim.simulation.step(1 / 60);
+  assert.equal(car.targetLane, 1);
+  assert.equal(sim.simulation.hasSweepSpace(0, 0, true), false);
+});
