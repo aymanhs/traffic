@@ -72,10 +72,19 @@
     <span id="cameraInfo"></span>
     <span>Drag the window to move, its handles to zoom. Keyboard: arrows move, +/− zoom, Home/End jump.</span>
   </div>
-  <canvas id="road" tabindex="0" title="Click a vehicle to inspect it; right-click for actions; drag a lane closure's ends to resize"></canvas>
-  <div id="follow3dPanel" hidden>
-    <canvas id="follow3dCanvas" tabindex="0" aria-label="3D chase camera; click a vehicle to follow it"></canvas>
-    <p class="mode-info">3D chase view. Drag to orbit around the followed car; scroll to zoom. Click a vehicle to follow it; the top-down road remains available for editing. Use the 3D toolbar button to close this view.</p>
+  <div class="road-views">
+    <canvas id="road" tabindex="0" title="Click a vehicle to inspect it; right-click for actions; drag a lane closure's ends to resize"></canvas>
+    <div id="follow3dPanel" hidden>
+      <div class="follow3d-viewport">
+        <canvas id="follow3dCanvas" tabindex="0" aria-label="3D chase camera; click a vehicle to follow it; double-click to reset camera"></canvas>
+        <div id="speedLabels3dOverlay" aria-hidden="true"></div>
+        <div class="follow3d-options">
+          <label><input id="speedLabels3d" type="checkbox" checked /> Speed labels</label>
+          <button id="reset3dBtn" type="button">Reset camera</button>
+        </div>
+      </div>
+      <p class="mode-info">Drag to orbit; scroll to zoom. Double-click to reset. Click a vehicle in either view to follow it.</p>
+    </div>
   </div>
   <div id="placementStatus" class="placement-status" role="status" aria-live="polite"></div>
   <div class="heatmap-legend">

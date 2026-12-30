@@ -60,7 +60,9 @@ Right-click the highway and choose **Add entry here** / **Add exit here** to cre
 
 Desktop browser with HTML5 Canvas support (requires larger screen)
 
-For 3D, serve the project over HTTP (for example `python3 -m http.server 8000`, then open `http://localhost:8000`) or use the live site. Select a vehicle and click the **3D follow camera** toolbar button. The chase view appears below the top-down road. Drag to orbit around the followed car and scroll to zoom; your angle and distance stay with it as it moves. Click another car in either view to switch targets and reset the chase angle. Pausing, editing vehicles, and ramp/hazard changes affect both views. The view closes when the selected car departs or is removed. WebGL2 is required; initialization failures are reported without stopping the 2D simulation.
+For 3D, serve the project over HTTP (for example `python3 -m http.server 8000`, then open `http://localhost:8000`) or use the live site. Select a vehicle and click the **3D follow camera** toolbar button. The chase view appears to the right of the zoomed top-down road in a 50/50 split; closing 3D restores the road to full width. Drag to orbit around the followed car and scroll to zoom; your angle and distance stay with it as it moves. Click another car in either view to switch targets and reset the chase angle. Pausing, editing vehicles, and ramp/hazard changes affect both views. The view closes when the selected car departs or is removed. WebGL2 is required; initialization failures are reported without stopping the 2D simulation.
+
+Use **Speed labels** in the 3D view to show or hide km/h labels above nearby cars. Double-click the view or press **Reset camera** to return behind the followed vehicle at the default zoom.
 
 Three.js 0.188.0 is vendored in `vendor/three` with its MIT license, so 3D needs no CDN or build step.
 

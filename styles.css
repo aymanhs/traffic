@@ -88,12 +88,59 @@ canvas {
   cursor: crosshair;
 }
 #road.closure-drawing { cursor: col-resize; }
+.road-views {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.road-views > #road, .road-views > #follow3dPanel {
+  flex: 1 1 calc(50% - 6px);
+  width: 0;
+  min-width: 0;
+}
 #follow3dCanvas {
-  height: 360px;
+  height: 280px;
   cursor: pointer;
 }
 #follow3dPanel .mode-info {
   margin: 6px 0 0;
+}
+.follow3d-options {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(18, 21, 26, 0.8);
+}
+.follow3d-options label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.follow3d-viewport {
+  position: relative;
+}
+#speedLabels3dOverlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.speed-label {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(18, 21, 26, 0.8);
+  color: #ffffff;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .placement-status:not(:empty) {
   margin-top: 6px;

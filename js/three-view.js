@@ -27,6 +27,8 @@ class ThreeFollowView {
     this.button = document.getElementById("follow3dBtn");
     this.panel = document.getElementById("follow3dPanel");
     this.canvas = document.getElementById("follow3dCanvas");
+    this.speedLabels = document.getElementById("speedLabels3d");
+    this.labels = document.getElementById("speedLabels3dOverlay");
     this.active = false;
     this.renderer = null;
     this.cars = new Map();
@@ -35,6 +37,12 @@ class ThreeFollowView {
     this.pointerDown = null;
     this.pointerMoved = false;
     this.button.addEventListener("click", () => this.toggle());
+    this.speedLabels.addEventListener("change", () => { this.labels.hidden = !this.speedLabels.checked; });
+    document.getElementById("reset3dBtn").addEventListener("click", () => this.resetCamera());
+    this.canvas.addEventListener("dblclick", (event) => {
+      event.preventDefault();
+      this.resetCamera();
+    });
     this.canvas.addEventListener("pointerdown", (event) => {
       this.pointerDown = { x: event.clientX, y: event.clientY, id: event.pointerId };
       this.pointerMoved = false;
@@ -62,6 +70,7 @@ class ThreeFollowView {
     this.active = false;
     if (this.orbitControls) this.orbitControls.enabled = false;
     this.panel.hidden = true;
+    resize();
     this.button.setAttribute("aria-pressed", "false");
     if (message) ui.placementStatus.textContent = message;
   }
@@ -92,6 +101,7 @@ class ThreeFollowView {
     this.active = true;
     this.orbitControls.enabled = true;
     this.panel.hidden = false;
+    resize();
     this.followedId = null;
     followCamera = true;
     this.button.setAttribute("aria-pressed", "true");
@@ -149,6 +159,7 @@ class ThreeFollowView {
     this.cameraGoal = new THREE.Vector3();
     this.lookGoal = new THREE.Vector3();
     this.cameraShift = new THREE.Vector3();
+    this.labelPosition = new THREE.Vector3();
     this.renderer = renderer;
   }
 
@@ -182,13 +193,18 @@ class ThreeFollowView {
       group.add(brake);
     }
     this.scene.add(group);
-    return { group, bodyMaterial, brakeMaterial, length, archetype: car.archetype, emergencyType: car.emergencyType };
+    const label = document.createElement("span");
+    label.className = "speed-label";
+    this.labels.appendChild(label);
+    return { group, bodyMaterial, brakeMaterial, length, label, labelHeight: truck ? 3.5 : 2.5,
+      archetype: car.archetype, emergencyType: car.emergencyType };
   }
 
   removeCar(id, model) {
     this.scene.remove(model.group);
     model.bodyMaterial.dispose();
     model.brakeMaterial.dispose();
+    model.label.remove();
     this.cars.delete(id);
   }
 
@@ -251,6 +267,7 @@ class ThreeFollowView {
       model.bodyMaterial.color.set(car.crashed ? "#ff7a00" : heatmapMode ? speedColor(car) : COLORS[car.archetype]);
       model.bodyMaterial.emissive.set(car.id === target.id ? "#20405a" : "#000000");
       model.brakeMaterial.color.set(car.accel < -2 || car.brakeTapTimer > 0 ? "#ff2525" : "#8b2020");
+      model.speed = car.speed;
     }
     for (const [id, model] of this.cars) if (!liveIds.has(id)) this.removeCar(id, model);
     const hazardIds = new Set();
@@ -294,6 +311,41 @@ class ThreeFollowView {
       this.camera.updateProjectionMatrix();
     }
     this.renderer.render(this.scene, this.camera);
+    this.updateSpeedLabels();
+  }
+
+  resetCamera() {
+    if (!this.active || !getSelectedCar()) return;
+    this.followedId = null;
+    this.update(0);
+    ui.placementStatus.textContent = "3D camera reset behind the followed car.";
+  }
+
+  updateSpeedLabels() {
+    this.labels.hidden = !this.speedLabels.checked;
+    if (!this.speedLabels.checked) return;
+    const selected = this.cars.get(getSelectedCar()?.id);
+    const models = [...this.cars.values()].sort((a, b) => Number(b === selected) - Number(a === selected));
+    const occupied = [];
+    for (const model of models) {
+      model.group.getWorldPosition(this.labelPosition);
+      this.labelPosition.y += model.labelHeight;
+      const nearby = this.camera.position.distanceToSquared(this.labelPosition) <= 150 * 150;
+      this.labelPosition.project(this.camera);
+      const { x, y, z } = this.labelPosition;
+      model.label.hidden = !nearby || z < -1 || z > 1 || Math.abs(x) > 1 || Math.abs(y) > 1;
+      if (model.label.hidden) continue;
+      model.label.textContent = `${Math.round(model.speed * 3.6)} km/h`;
+      model.label.style.left = `${(x + 1) * this.width / 2}px`;
+      model.label.style.top = `${(1 - y) * this.height / 2}px`;
+      const bounds = model.label.getBoundingClientRect();
+      if (occupied.some((other) => bounds.left < other.right + 2 && bounds.right > other.left - 2 &&
+          bounds.top < other.bottom + 2 && bounds.bottom > other.top - 2)) {
+        model.label.hidden = true;
+      } else {
+        occupied.push(bounds);
+      }
+    }
   }
 
   updateFollowCamera(target, dt) {
@@ -306,6 +358,9 @@ class ThreeFollowView {
       this.cameraGoal.set(this.lookGoal.x + Math.sin(pose.heading) * distance,
         7, this.lookGoal.z + Math.cos(pose.heading) * distance);
       this.camera.position.copy(this.cameraGoal);
+      this.orbitControls.target.copy(this.lookGoal);
+      this.orbitControls.saveState();
+      this.orbitControls.reset();
     } else {
       this.cameraShift.copy(this.lookGoal).sub(this.orbitControls.target);
       this.camera.position.add(this.cameraShift);
@@ -316,7 +371,7 @@ class ThreeFollowView {
   }
 
   selectCar(event) {
-    if (!this.active || this.pointerMoved) return;
+    if (!this.active || this.pointerMoved || event.detail > 1) return;
     const rect = this.canvas.getBoundingClientRect();
     this.pointer.set((event.clientX - rect.left) / rect.width * 2 - 1,
       -(event.clientY - rect.top) / rect.height * 2 + 1);
