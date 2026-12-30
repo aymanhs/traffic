@@ -50,6 +50,9 @@ A real-time traffic flow simulator that models vehicle behavior on a multi-lane 
 
 Desktop browser with HTML5 Canvas support (requires larger screen)
 
+[Live Demo](https://aymanhs.github.io/traffic)
+
+
 ---
 
 [← Back to aymanhs.github.io](https://aymanhs.github.io)
