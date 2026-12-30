@@ -24,7 +24,7 @@ class TripStatistics {
 class Vehicle {
   static nextId = 1;
 
-  constructor({ position, lane, archetype, length, speed, cruiseSpeed, preferredLane, headway, merging = false, targetExitS = null, seed }) {
+  constructor({ position, lane, archetype, length, speed, cruiseSpeed, preferredLane, headway, courtesy = 50, merging = false, targetExitS = null, seed }) {
     this.id = Vehicle.nextId++;
     this.position = position;
     this.lane = lane;
@@ -36,9 +36,12 @@ class Vehicle {
     this.cruiseSpeed = cruiseSpeed;
     this.preferredLane = preferredLane;
     this.headway = headway;
+    this.courtesy = courtesy;
+    this.courtesyRequest = null;
     this.brakeTapTimer = 0;
     this.flashing = false;
     this.filterLeaderId = null;
+    this.passing = null;
     this.avoidance = null;
     this.yieldTimer = 0;
     this.yieldLane = null;
@@ -57,13 +60,16 @@ class Vehicle {
     this.seed = seed;
   }
 
-  static create(position, archetype, lane, merging = false) {
+  static create(position, archetype, lane, merging = false, ideal = false) {
     const length = archetype === "truck" ? 12 + Math.random() * (MAX_TRUCK_LENGTH - 12) : (archetype === "straddler" ? 5.0 : 4.5);
     let cruiseKmh = 112 + Math.random() * 16;
     let preferredLane = lane;
     let headway = 1.1;
 
-    if (archetype === "truck") {
+    if (archetype === "normal") {
+      if (merging) preferredLane = Math.floor(Math.random() * 3);
+      cruiseKmh = 80 + 20 * preferredLane + (Math.random() - 0.5) * 4;
+    } else if (archetype === "truck") {
       cruiseKmh = Math.random() < 0.9 ? 75 + Math.random() * 20 : 100 + Math.random() * 10;
       preferredLane = 0;
       headway = 1.6;
@@ -86,15 +92,21 @@ class Vehicle {
       preferredLane = 1.5;
     }
 
+    if (ideal && archetype === "truck") {
+      cruiseKmh = 78 + Math.random() * 4;
+    } else if (ideal) {
+      headway = 1.15 + Math.random() * 0.1;
+    }
+
     const upcomingExits = EXITS.filter((exit) => exit.position > position + 220);
     const targetExitS =
       archetype === "lateExiter" && upcomingExits.length > 0
         ? upcomingExits[Math.floor(Math.random() * upcomingExits.length)].position
         : null;
-    const speed = merging ? kmh(68) : kmh(cruiseKmh) * 0.94;
+    const speed = merging ? kmh(ideal ? 72 : 68) : kmh(cruiseKmh) * (ideal ? 1 : 0.94);
     return new Vehicle({
       position, lane, archetype, length, speed, cruiseSpeed: kmh(cruiseKmh),
-      preferredLane, headway, merging, targetExitS, seed: Math.random() * Math.PI * 2
+      preferredLane, headway, courtesy: ideal ? 100 : 50, merging, targetExitS, seed: Math.random() * Math.PI * 2
     });
   }
 
@@ -136,6 +148,7 @@ class Vehicle {
     const wasEmergency = this.archetype === "emergency";
     this.archetype = archetype;
     this.filterLeaderId = null;
+    this.passing = null;
     if (wasEmergency) delete this.emergencyType;
     if (archetype === "truck" && !wasTruck) {
       this.length = 15;

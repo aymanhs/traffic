@@ -50,6 +50,11 @@ h1 {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.toolbar-button[aria-pressed="true"] {
+  color: #a7f3d0;
+  background: #245442;
+  border-color: #52b788;
+}
 .toolbar-divider {
   height: 24px;
   margin: 0 3px;
@@ -133,6 +138,11 @@ canvas {
   color: #e6ebf2;
   font-size: 12px;
   font-weight: 600;
+}
+.mode-info {
+  margin: 0 0 10px;
+  color: #a7f3d0;
+  font-size: 12px;
 }
 .control-fields {
   display: grid;

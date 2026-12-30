@@ -44,6 +44,28 @@ document.getElementById("prefillBtn").addEventListener("click", () => {
   simulation.prefillHighway(PREFILL_COUNT);
 });
 
+ui.idealTrafficBtn.addEventListener("click", () => {
+  simulation.idealTraffic = !simulation.idealTraffic;
+  const enabled = simulation.idealTraffic;
+  const label = enabled ? "Disable ideal traffic" : "Enable ideal traffic and refill highway";
+  ui.idealTrafficBtn.setAttribute("aria-pressed", String(enabled));
+  ui.idealTrafficBtn.setAttribute("aria-label", label);
+  ui.idealTrafficBtn.title = label;
+  ui.idealTrafficInfo.hidden = !enabled;
+  for (const input of [ui.campers, ui.flushers, ui.brakers, ui.exiters, ui.straddlers]) {
+    input.disabled = enabled;
+  }
+  if (enabled) {
+    selectedId = null;
+    followCamera = false;
+    syncInspector();
+    const placed = simulation.prefillHighway(PREFILL_COUNT);
+    ui.placementStatus.textContent = `Ideal traffic on: ${placed} cars added. Existing wrecks and road hazards remain.`;
+  } else {
+    ui.placementStatus.textContent = "Ideal traffic off. New vehicles follow the driver mix.";
+  }
+});
+
 document.getElementById("unfollowBtn").addEventListener("click", () => {
   followCamera = false;
   ui.followInfo.textContent = selectedId !== null ? `Inspecting #${selectedId} (free camera)` : "Click any car to inspect & follow";
@@ -141,6 +163,8 @@ function syncInspector() {
   ui.inspSpeedVal.textContent = `${curK} km/h`;
   ui.inspHeadway.value = car.headway.toFixed(2);
   ui.inspHeadwayVal.textContent = `${car.headway.toFixed(2)} s`;
+  ui.inspCourtesy.value = String(car.courtesy);
+  ui.inspCourtesyVal.textContent = `${car.courtesy}%`;
   ui.inspPrefLane.value = String(car.preferredLane);
   ui.inspPrefLaneVal.textContent = Number(car.preferredLane).toFixed(1);
   ui.inspLane.value = car.lane.toFixed(1);
@@ -183,12 +207,20 @@ ui.inspHeadway.addEventListener("input", () => {
   ui.inspHeadwayVal.textContent = `${val.toFixed(2)} s`;
 });
 
+ui.inspCourtesy.addEventListener("input", () => {
+  const car = getSelectedCar();
+  if (!car) return;
+  const val = Number(ui.inspCourtesy.value);
+  car.courtesy = val;
+  car.courtesyRequest = null;
+  ui.inspCourtesyVal.textContent = `${val}%`;
+});
+
 ui.inspPrefLane.addEventListener("input", () => {
   const car = getSelectedCar();
   if (!car) return;
   const val = Number(ui.inspPrefLane.value);
   car.preferredLane = val;
-  car.targetLane = val;
   ui.inspPrefLaneVal.textContent = val.toFixed(1);
 });
 
@@ -429,14 +461,30 @@ function cancelClosureDrawing() {
   canvas.classList.remove("closure-drawing");
 }
 
+function reportClosureChange(message, previousCount) {
+  const removed = previousCount - simulation.vehicles.length;
+  if (selectedId !== null && !getSelectedCar()) {
+    selectedId = null;
+    followCamera = false;
+    ui.followInfo.textContent = "Click any car to inspect & follow";
+    syncInspector();
+  }
+  ui.placementStatus.textContent = removed
+    ? `${message} ${removed} vehicle${removed === 1 ? "" : "s"} removed from the closure area.`
+    : message;
+}
+
 function addRoadHazard(type, start, end, lane) {
+  const previousCount = simulation.vehicles.length;
   if (!simulation.addHazard(type, start, end, lane)) {
     ui.placementStatus.textContent = "Cannot place a road hazard on a vehicle. Choose a clear section.";
     return false;
   }
-  ui.placementStatus.textContent = type === "closure"
-    ? `Lane closure placed (${Math.round(Math.abs(end - start))} m). Drag either end to resize.`
-    : "Obstruction placed.";
+  if (type === "closure") {
+    reportClosureChange(`Lane closure placed (${Math.round(Math.abs(end - start))} m). Drag either end to resize.`, previousCount);
+  } else {
+    ui.placementStatus.textContent = "Obstruction placed.";
+  }
   return true;
 }
 
@@ -452,7 +500,7 @@ ui.menuDrawClosureBtn.addEventListener("click", () => {
   followCamera = false;
   closureDrawing = true;
   canvas.classList.add("closure-drawing");
-  ui.placementStatus.textContent = "Drag along a lane to draw a closure (minimum 10 m). Press Escape to cancel.";
+  ui.placementStatus.textContent = "Drag along a lane to draw a closure (minimum 10 m). Vehicles in or within 5 m of it will be removed. Press Escape to cancel.";
 });
 
 ui.menuRemoveHazardBtn.addEventListener("click", () => {
@@ -538,6 +586,7 @@ canvas.addEventListener("pointerdown", (event) => {
       start: handle.hazard.start, end: handle.hazard.end, lane: handle.hazard.lane,
       hazardId: handle.hazard.id, edge: handle.edge, pointerId: event.pointerId
     };
+    ui.placementStatus.textContent = "Drag to resize. Vehicles in or within 5 m of the extension will be removed. Press Escape to cancel.";
     canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
     return;
@@ -552,15 +601,8 @@ canvas.addEventListener("pointerdown", (event) => {
   event.preventDefault();
 });
 
-canvas.addEventListener("pointermove", (event) => {
+function updateClosureDraftPosition(event) {
   const rect = canvas.getBoundingClientRect();
-  if (!closureDraft || event.pointerId !== closureDraft.pointerId) {
-    if (!closureDrawing) {
-      canvas.style.cursor = findClosureHandle(event.clientX - rect.left, event.clientY - rect.top, rect)
-        ? "ew-resize" : "";
-    }
-    return;
-  }
   const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
   const position = Math.max(0, Math.min(ROAD_LENGTH, cameraS + x / rect.width * viewSpan));
   if (closureDraft.hazardId) {
@@ -569,17 +611,33 @@ canvas.addEventListener("pointermove", (event) => {
   } else {
     closureDraft.end = position;
   }
+}
+
+canvas.addEventListener("pointermove", (event) => {
+  if (!closureDraft || event.pointerId !== closureDraft.pointerId) {
+    if (!closureDrawing) {
+      const rect = canvas.getBoundingClientRect();
+      canvas.style.cursor = findClosureHandle(event.clientX - rect.left, event.clientY - rect.top, rect)
+        ? "ew-resize" : "";
+    }
+    return;
+  }
+  updateClosureDraftPosition(event);
 });
 
 canvas.addEventListener("pointerup", (event) => {
   if (!closureDraft || event.pointerId !== closureDraft.pointerId) return;
+  if (Number.isFinite(event.clientX)) updateClosureDraftPosition(event);
   const { start, end, lane, hazardId } = closureDraft;
   closureDraft = null;
   skipRoadClick = true;
   if (hazardId) {
-    ui.placementStatus.textContent = simulation.resizeClosure(hazardId, start, end)
-      ? `Lane closure resized (${Math.round(end - start)} m).`
-      : "Cannot resize the closure onto a vehicle or a removed closure.";
+    const previousCount = simulation.vehicles.length;
+    if (simulation.resizeClosure(hazardId, start, end)) {
+      reportClosureChange(`Lane closure resized (${Math.round(end - start)} m).`, previousCount);
+    } else {
+      ui.placementStatus.textContent = "Cannot resize the closure; it may have been removed.";
+    }
   } else if (Math.abs(end - start) < 10) {
     ui.placementStatus.textContent = "Closure must be at least 10 m. Drag again or press Escape.";
   } else if (addRoadHazard("closure", start, end, lane)) {

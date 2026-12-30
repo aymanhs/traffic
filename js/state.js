@@ -40,6 +40,7 @@ const ui = {
   spawnRate: document.getElementById("spawnRate"),
   rampRate: document.getElementById("rampRate"),
   lookAhead: document.getElementById("lookAhead"),
+  trucks: document.getElementById("trucks"),
   campers: document.getElementById("campers"),
   flushers: document.getElementById("flushers"),
   brakers: document.getElementById("brakers"),
@@ -51,6 +52,8 @@ const ui = {
   followInfo: document.getElementById("followInfo"),
   cameraInfo: document.getElementById("cameraInfo"),
   placementStatus: document.getElementById("placementStatus"),
+  idealTrafficBtn: document.getElementById("idealTrafficBtn"),
+  idealTrafficInfo: document.getElementById("idealTrafficInfo"),
   heatmapBtn: document.getElementById("heatmapBtn"),
   legendRow: document.getElementById("legendRow"),
   inspector: document.getElementById("inspector"),
@@ -62,6 +65,8 @@ const ui = {
   inspSpeedVal: document.getElementById("inspSpeedVal"),
   inspHeadway: document.getElementById("inspHeadway"),
   inspHeadwayVal: document.getElementById("inspHeadwayVal"),
+  inspCourtesy: document.getElementById("inspCourtesy"),
+  inspCourtesyVal: document.getElementById("inspCourtesyVal"),
   inspPrefLane: document.getElementById("inspPrefLane"),
   inspPrefLaneVal: document.getElementById("inspPrefLaneVal"),
   inspLane: document.getElementById("inspLane"),
@@ -96,6 +101,7 @@ function bindSlider(input, labelId, suffix) {
 bindSlider(ui.spawnRate, "spawnVal", "/s");
 bindSlider(ui.rampRate, "rampVal", "/s");
 bindSlider(ui.lookAhead, "lookAheadVal", " m");
+bindSlider(ui.trucks, "truckVal", "%");
 bindSlider(ui.campers, "camperVal", "%");
 bindSlider(ui.flushers, "flusherVal", "%");
 bindSlider(ui.brakers, "brakeVal", "%");

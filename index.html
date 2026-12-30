@@ -38,6 +38,12 @@
           <path d="M20 7v5h-5M4 17v-5h5" /><path d="M5 9a7 7 0 0 1 12-2l3 5M4 12l3 5a7 7 0 0 0 12-2" />
         </svg>
       </button>
+      <button id="idealTrafficBtn" class="toolbar-button" type="button" aria-pressed="false" aria-label="Enable ideal traffic and refill highway" title="Enable ideal traffic and refill highway">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M3 17h18M5 17l1-5 2-3h8l2 3 1 5M6 12h12M7 17v2m10-2v2" />
+          <path d="m9 5 2 2 4-4" />
+        </svg>
+      </button>
       <button id="clearCrashesBtn" class="toolbar-button" type="button" aria-label="Clear crashes" title="Clear crashes">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d="M12 3 2 20h20L12 3Z" /><path d="m9.5 11 5 5m0-5-5 5" />
@@ -85,7 +91,13 @@
       </section>
       <section class="control-group driver-group" aria-labelledby="driversHeading">
         <h2 id="driversHeading">Driver mix</h2>
+        <p id="idealTrafficInfo" class="mode-info" hidden>Ideal traffic is on: new drivers are well-behaved. Select a car to change its speed or behavior. Clear the road first to reset stats and incidents.</p>
+        <p class="mode-info">Typical cruise speeds: lane 0 (bottom) 80, lane 1 100, lane 2 (top) 120 km/h. Trucks prefer lane 0. Changes to the mix affect new vehicles and refills.</p>
         <div class="control-fields">
+          <label>
+            <span>Trucks <strong id="truckVal">12%</strong></span>
+            <input id="trucks" type="range" min="0" max="30" step="1" value="12" title="Truck percentage; ideal refills place trucks in lane 0" />
+          </label>
           <label>
             <span>Middle Campers (80k) <strong id="camperVal">18%</strong></span>
             <input id="campers" type="range" min="0" max="60" step="2" value="18" />
@@ -163,6 +175,10 @@
     <label>
       <span>Headway <strong id="inspHeadwayVal">1.10 s</strong></span>
       <input id="inspHeadway" type="range" min="0.30" max="2.50" step="0.05" value="1.10" />
+    </label>
+    <label>
+      <span>Courtesy <strong id="inspCourtesyVal">50%</strong></span>
+      <input id="inspCourtesy" type="range" min="0" max="100" step="1" value="50" title="Chance of slowing to make room for a vehicle changing lanes in front. Safety still applies at 0%. Ideal drivers start at 100%; others at 50%." />
     </label>
     <label>
       <span>Preferred Lane <strong id="inspPrefLaneVal">1.0</strong></span>

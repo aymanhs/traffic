@@ -48,6 +48,7 @@ class TrafficSimulation {
     this.time = 0;
     this.spawnAccum = 0;
     this.rampAccum = 0;
+    this.idealTraffic = false;
     this.clearRoad();
   }
 
@@ -63,7 +64,8 @@ class TrafficSimulation {
   }
 
   pickArchetype() {
-    if (Math.random() < 0.12) return "truck";
+    if (Math.random() < Number(this.controls.trucks.value) / 100) return "truck";
+    if (this.idealTraffic) return "normal";
     const weights = [
       ["middleCamper", Number(this.controls.campers.value)],
       ["flusher", Number(this.controls.flushers.value)],
@@ -96,16 +98,23 @@ class TrafficSimulation {
     );
   }
 
+  vehicleInHazardArea(vehicle, start, end, lane) {
+    return blocksLane(vehicle.lane, lane) &&
+      vehicle.position >= start - 5 && vehicle.position - vehicle.footprint <= end + 5;
+  }
+
   isHazardAreaOccupied(start, end, lane) {
-    return this.vehicles.some((vehicle) =>
-      blocksLane(vehicle.lane, lane) &&
-      vehicle.position >= start - 5 && vehicle.position - vehicle.footprint <= end + 5
-    );
+    return this.vehicles.some((vehicle) => this.vehicleInHazardArea(vehicle, start, end, lane));
   }
 
   addHazard(type, start, end, lane) {
     const hazard = new RoadHazard(type, start, end, lane);
-    if (this.isHazardAreaOccupied(hazard.start, hazard.end, lane)) return false;
+    if (type === "closure") {
+      this.vehicles = this.vehicles.filter((vehicle) =>
+        !this.vehicleInHazardArea(vehicle, hazard.start, hazard.end, lane));
+    } else if (this.isHazardAreaOccupied(hazard.start, hazard.end, lane)) {
+      return false;
+    }
     this.hazards.push(hazard);
     return true;
   }
@@ -114,8 +123,9 @@ class TrafficSimulation {
     const hazard = this.hazards.find((item) => item.id === id && item.type === "closure");
     if (!hazard || !Number.isFinite(start) || !Number.isFinite(end) ||
         start < 0 || end > ROAD_LENGTH || end - start < 10) return false;
-    if ((start < hazard.start && this.isHazardAreaOccupied(start, hazard.start, hazard.lane)) ||
-        (end > hazard.end && this.isHazardAreaOccupied(hazard.end, end, hazard.lane))) return false;
+    this.vehicles = this.vehicles.filter((vehicle) =>
+      !(start < hazard.start && this.vehicleInHazardArea(vehicle, start, hazard.start, hazard.lane)) &&
+      !(end > hazard.end && this.vehicleInHazardArea(vehicle, hazard.end, end, hazard.lane)));
     hazard.start = start;
     hazard.end = end;
     return true;
@@ -123,9 +133,9 @@ class TrafficSimulation {
 
   spawnMainCar() {
     const archetype = this.pickArchetype();
-    const spawnLane = archetype === "flusher" ? 2 : (Math.random() < 0.5 ? 0 : 1);
+    const spawnLane = archetype === "truck" ? 0 : archetype === "flusher" ? 2 : Math.floor(Math.random() * 3);
     if (!this.hasClearanceAt(0, spawnLane, 30)) return;
-    this.vehicles.push(Vehicle.create(0, archetype, spawnLane, false));
+    this.vehicles.push(Vehicle.create(0, archetype, spawnLane, false, this.idealTraffic));
   }
 
   spawnOnRampCar() {
@@ -134,13 +144,30 @@ class TrafficSimulation {
     if (!this.hasHazardClearance(ramp.position - RAMP_LENGTH * 0.65, 0, 26)) return;
     const archetype = this.pickArchetype();
     const safeArch = archetype === "flusher" ? "normal" : archetype;
-    this.vehicles.push(Vehicle.create(ramp.position - RAMP_LENGTH * 0.65, safeArch, 0, true));
+    this.vehicles.push(Vehicle.create(ramp.position - RAMP_LENGTH * 0.65, safeArch, 0, true, this.idealTraffic));
   }
 
   prefillHighway(count) {
     this.vehicles = this.vehicles.filter((car) => car.crashed);
     if (this.vehicles.length === 0) this.crashCount = 0;
     let placed = 0;
+    if (this.idealTraffic) {
+      for (let lane = 0; lane < 3; lane++) {
+        const laneCount = Math.max(0, Math.ceil((count - lane) / 3));
+        if (laneCount === 0) continue;
+        const spacing = (ROAD_LENGTH - 180) / laneCount;
+        const truckCount = lane === 0 ? Math.min(laneCount, Math.round(count * Number(this.controls.trucks.value) / 100)) : 0;
+        for (let i = 0; i < laneCount; i++) {
+          const position = 60 + (i + (lane + 1) / 4) * spacing + (Math.random() - 0.5) * Math.min(3, spacing * 0.04);
+          if (!this.hasClearanceAt(position, lane, 36)) continue;
+          const truck = Math.floor((i + 1) * truckCount / laneCount) > Math.floor(i * truckCount / laneCount);
+          this.vehicles.push(Vehicle.create(position, truck ? "truck" : "normal", lane, false, true));
+          placed++;
+        }
+      }
+      this.vehicles.sort((a, b) => b.position - a.position);
+      return placed;
+    }
     let attempts = 0;
     while (placed < count && attempts < count * 8) {
       attempts++;
@@ -161,6 +188,7 @@ class TrafficSimulation {
       placed++;
     }
     this.vehicles.sort((a, b) => b.position - a.position);
+    return placed;
   }
 
   findLeader(index, laneOverride = null) {
@@ -259,6 +287,38 @@ class TrafficSimulation {
     return true;
   }
 
+  requestCourtesy(index, targetLane, urgent) {
+    const vehicle = this.vehicles[index];
+    if (!this.hasHazardSweepSpace(vehicle, targetLane)) return false;
+    for (let j = index + 1; j < this.vehicles.length; j++) {
+      const follower = this.vehicles[j];
+      if (follower.crashed || follower.exiting || follower.merging) continue;
+      const overlap = laneOverlapDistance(vehicle, follower);
+      if (Math.abs(follower.lane - targetLane) >= overlap ||
+          (!vehicle.merging && Math.abs(follower.lane - vehicle.lane) < overlap)) continue;
+      const gap = vehicle.position - vehicle.footprint - follower.position;
+      const requiredGap = Math.max(
+        (urgent ? 2.5 : 6.5) + Math.max(0, follower.speed - vehicle.speed) * 2,
+        2.8 + follower.speed * follower.headway
+      );
+      if (gap >= requiredGap) continue;
+
+      let request = follower.courtesyRequest;
+      if (request && this.time - request.lastSeen <= 1 && request.vehicle !== vehicle) return true;
+      if (!request || this.time - request.lastSeen > 1 || request.vehicle !== vehicle) {
+        request = {
+          vehicle,
+          accepted: follower.courtesy === 100 || (follower.courtesy > 0 && Math.random() * 100 < follower.courtesy),
+          lastSeen: this.time
+        };
+        follower.courtesyRequest = request;
+      }
+      request.lastSeen = this.time;
+      return true;
+    }
+    return false;
+  }
+
   nearActiveCrash(s, crashes) {
     for (const w of crashes) {
       if (Math.abs(s - w.position) < RUBBERNECK_RADIUS) return true;
@@ -320,6 +380,7 @@ class TrafficSimulation {
   updateVehicle(index, dt, activeCrashes, emergencyVehicles) {
     const vehicle = this.vehicles[index];
 
+    if (vehicle.merging) this.requestCourtesy(index, 0, false);
     if (vehicle.advanceSpecialState(dt)) return;
 
     const leader = this.findLeader(index);
@@ -353,6 +414,18 @@ class TrafficSimulation {
       gap < 48;
 
     const safeGap = 2.8 + vehicle.speed * vehicle.headway;
+    const request = vehicle.courtesyRequest;
+    if (request) {
+      const other = request.vehicle;
+      if (this.time - request.lastSeen > 1 || !this.vehicles.includes(other) ||
+          other.crashed || other.exiting || other.position <= vehicle.position) {
+        vehicle.courtesyRequest = null;
+      } else if (request.accepted) {
+        const mergeGap = other.position - other.footprint - vehicle.position;
+        const mergeSpeed = other.speed + (mergeGap - safeGap) * 0.95;
+        targetSpeed = Math.min(targetSpeed, Math.max(0, vehicle.speed - 2 / 1.55, mergeSpeed));
+      }
+    }
     if (!lateReaction && gap < safeGap * 2.4) {
       const matchSpeed = leaderSpeed + (gap - safeGap) * 0.95;
       targetSpeed = Math.min(targetSpeed, Math.max(0, matchSpeed));
@@ -406,8 +479,13 @@ class TrafficSimulation {
       }
     }
     if (avoidance && !this.findObstacleAhead(index, avoidance.targetLane, lookAhead)) {
-      vehicle.targetLane = this.hasSweepSpace(index, avoidance.targetLane, true, avoidance.obstacle)
-        ? avoidance.targetLane : vehicle.lane;
+      if (this.hasSweepSpace(index, avoidance.targetLane, true, avoidance.obstacle)) {
+        this.requestCourtesy(index, avoidance.targetLane, true);
+        vehicle.targetLane = avoidance.targetLane;
+      } else {
+        this.requestCourtesy(index, avoidance.targetLane, true);
+        vehicle.targetLane = vehicle.lane;
+      }
       return;
     }
     const obstacle = this.findObstacleAhead(index, vehicle.lane, lookAhead);
@@ -418,12 +496,27 @@ class TrafficSimulation {
           Math.abs(a - vehicle.preferredLane) - Math.abs(b - vehicle.preferredLane));
       const next = alternatives.find((lane) =>
         !this.findObstacleAhead(index, lane, lookAhead) && this.hasSweepSpace(index, lane, true, obstacle));
+      if (next !== undefined) {
+        this.requestCourtesy(index, next, true);
+      } else {
+        alternatives.some((lane) =>
+          !this.findObstacleAhead(index, lane, lookAhead) && this.requestCourtesy(index, lane, true));
+      }
       vehicle.avoidance = next === undefined ? null : { obstacle, lane: obstacle.lane, targetLane: next };
       vehicle.targetLane = next ?? vehicle.lane;
       return;
     }
     vehicle.avoidance = null;
     const blocked = leader !== null && gap < safeGap * 1.6 && (leader.crashed || leader.speed < vehicle.cruiseSpeed - 2);
+    if (vehicle.passing) {
+      const { leader: passed, lane, targetLane } = vehicle.passing;
+      if (!this.vehicles.includes(passed) || passed.exiting ||
+          !blocksLane(passed.lane, lane) || vehicle.targetLane !== targetLane ||
+          vehicle.position - vehicle.footprint > passed.position + safeGap ||
+          passed.position - passed.footprint - vehicle.position > safeGap * 2.4) {
+        vehicle.passing = null;
+      }
+    }
     const distToExit = vehicle.targetExitS !== null ? vehicle.targetExitS - vehicle.position : Infinity;
     let desired = vehicle.targetLane;
     let urgent = false;
@@ -488,21 +581,34 @@ class TrafficSimulation {
           desired = vehicle.preferredLane;
         }
       }
+    } else if (Math.abs(vehicle.targetLane - vehicle.lane) > 0.01) {
+      desired = vehicle.targetLane;
+    } else if (vehicle.archetype === "normal" && vehicle.passing) {
+      desired = vehicle.targetLane;
     } else if (blocked) {
       if (Math.round(vehicle.lane) < 2) {
         desired = Math.min(2, Math.round(vehicle.lane) + 1);
       }
     } else {
-      desired = vehicle.preferredLane;
+      const difference = vehicle.preferredLane - vehicle.lane;
+      desired = vehicle.lane + Math.sign(difference) * Math.min(1, Math.abs(difference));
     }
 
     if (Math.abs(desired - vehicle.lane) > 0.01) {
       if (vehicle.archetype === "straddler"
         ? this.hasHazardSweepSpace(vehicle, desired)
         : this.hasSweepSpace(index, desired, urgent)) {
+        this.requestCourtesy(index, desired, urgent);
+        if (vehicle.archetype === "normal" && blocked && !urgent && !vehicle.passing &&
+            desired > vehicle.lane && Math.abs(desired - vehicle.targetLane) > 0.01) {
+          vehicle.passing = { leader, lane: Math.round(vehicle.lane), targetLane: desired };
+        }
         vehicle.targetLane = desired;
-      } else if (approachingEmergency || (vehicle.yieldTimer > 0 && vehicle.yieldLane !== null)) {
-        vehicle.targetLane = vehicle.lane;
+      } else {
+        this.requestCourtesy(index, desired, urgent);
+        if (approachingEmergency || (vehicle.yieldTimer > 0 && vehicle.yieldLane !== null)) {
+          vehicle.targetLane = vehicle.lane;
+        }
       }
     }
   }
