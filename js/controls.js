@@ -154,6 +154,7 @@ function syncInspector() {
     : car.archetype === "truck" ? "Truck" : "Car";
   ui.inspTitle.textContent = `${name} #${car.id} — ${(car.position / 1000).toFixed(2)} km (${status})`;
   ui.inspArchetype.value = car.archetype;
+  ui.inspDestination.textContent = car.targetExitS === null ? "Road end" : `Exit ${(car.targetExitS / 1000).toFixed(2)} km`;
 
   const cruiseK = Math.round(car.cruiseSpeed * 3.6);
   const curK = Math.round(car.speed * 3.6);
@@ -173,6 +174,182 @@ function syncInspector() {
   ui.inspMaxSpeed.textContent = `${(car.trip.maxSpeed * 3.6).toFixed(1)} km/h`;
   ui.inspTripTime.textContent = `${car.trip.time.toFixed(1)} s`;
   ui.inspStoppedTime.textContent = `${car.trip.stoppedTime.toFixed(1)} s`;
+}
+
+function renderRouteSettings() {
+  const speedFields = (prefix, settings) =>
+    `<label>Average (km/h)<input id="${prefix}Avg" type="number" min="1" max="300" value="${settings.averageSpeed}" /></label>` +
+    `<label>Maximum (km/h)<input id="${prefix}Max" type="number" min="1" max="300" value="${settings.maxSpeed}" /></label>`;
+  ui.routeSettings.innerHTML = simulation.entrySettings.map((settings, index) =>
+    `<details id="entryPanel${index}" class="route-panel" name="route-settings"><summary>${index === 0 ? "Main entry" : ON_RAMPS[index - 1].label}</summary><div class="route-fields">` +
+    (index === 0 ? "" : `<label>Inflow (cars/s)<input id="entry${index}Rate" type="number" min="0" max="3" step="0.025" value="${settings.rate}" /></label>`) +
+    speedFields(`entry${index}`, settings) + (index === 0 ? "" :
+      `<button id="deleteEntry${index}" type="button">Delete entry</button>`) + "</div></details>").join("") +
+    simulation.exitSettings.map((settings, index) =>
+      `<details id="exitPanel${index}" class="route-panel" name="route-settings"><summary>${EXITS[index].label} <span id="destinationShare${index}"></span></summary><div class="route-fields">` + speedFields(`exit${index}`, settings) +
+      `<label>Destination weight<input id="destination${index}" type="number" min="0" step="any" value="${simulation.destinationWeights[index]}" /></label>` +
+      `<button id="deleteExit${index}" type="button">Delete exit</button></div></details>`).join("") +
+    `<label>Road end weight <span id="destinationShare${EXITS.length}"></span><input id="destination${EXITS.length}" type="number" min="0" step="any" value="${simulation.destinationWeights[EXITS.length]}" /></label>`;
+  const updateShares = () => {
+    const weights = simulation.destinationWeights.map((weight, index) => {
+      const text = document.getElementById(`destination${index}`).value.trim();
+      return text === "" ? NaN : Number(text);
+    });
+    const valid = weights.every((weight) => Number.isFinite(weight) && weight >= 0);
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    weights.forEach((weight, index) => {
+      document.getElementById(`destinationShare${index}`).textContent =
+        valid && total > 0 && Number.isFinite(total) ? `(${(100 * (weight / total)).toFixed(1)}%)` : "(set valid weights)";
+    });
+  };
+  simulation.destinationWeights.forEach((weight, index) =>
+    document.getElementById(`destination${index}`).addEventListener("input", updateShares));
+  updateShares();
+  const bindPanel = (id, position) => {
+    const panel = document.getElementById(id);
+    const showRoute = () => {
+      followCamera = false;
+      cameraS = position - viewSpan * 0.5;
+      clampCamera();
+    };
+    panel.addEventListener("toggle", () => { if (panel.open) showRoute(); });
+    panel.addEventListener("focusin", (event) => {
+      if (event.target !== panel.querySelector("summary")) showRoute();
+    });
+    panel.addEventListener("input", showRoute);
+  };
+  simulation.entrySettings.forEach((settings, index) =>
+    bindPanel(`entryPanel${index}`, index === 0 ? 0 : ON_RAMPS[index - 1].position));
+  EXITS.forEach((exit, index) => bindPanel(`exitPanel${index}`, exit.position));
+  const bindDelete = (id, exiting, index) => document.getElementById(id).addEventListener("click", () => {
+    if (!applyRouteSettings()) return;
+    if (!simulation.removeRoute(exiting, index)) {
+      ui.routeStatus.textContent = "Could not delete that ramp.";
+      return;
+    }
+    renderRouteSettings();
+    syncInspector();
+    ui.routeStatus.textContent = exiting
+      ? "Exit deleted. Assigned cars continue to road end; cars already exiting finish. Its weight moves to road end."
+      : "Entry deleted. Cars already merging finish.";
+  });
+  ON_RAMPS.forEach((route, index) => bindDelete(`deleteEntry${index + 1}`, false, index));
+  EXITS.forEach((route, index) => bindDelete(`deleteExit${index}`, true, index));
+}
+renderRouteSettings();
+
+function rampGeometry(position, exiting, rect) {
+  const laneHeight = (rect.height - 102) / 3;
+  const laneY = rect.height - 66 - laneHeight / 2;
+  const outsideY = rect.height + laneHeight / 2 + 12;
+  const start = exiting ? position - 25 : position - RAMP_LENGTH * 0.65;
+  const end = exiting ? start + RAMP_LENGTH : position;
+  const startX = (start - cameraS) * rect.width / viewSpan;
+  const endX = (end - cameraS) * rect.width / viewSpan;
+  const startY = exiting ? laneY : outsideY;
+  const endY = exiting ? outsideY : laneY;
+  return { startX, endX, startY, endY, halfWidth: laneHeight / 2,
+    angle: Math.atan2(endY - startY, endX - startX) };
+}
+
+function rampYAt(path, x) {
+  return path.startY + (path.endY - path.startY) * (x - path.startX) / (path.endX - path.startX);
+}
+
+function openRoutePanel(panel) {
+  ui.routesPanel.open = true;
+  panel.open = true;
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  panel.querySelector("summary").focus({ preventScroll: true });
+}
+
+function openRouteAt(mx, my, rect) {
+  const roadBottom = rect.height - 66;
+  let panelId = null;
+  if (cameraS === 0 && mx >= 0 && mx <= 12 && my >= 36 && my <= roadBottom) {
+    panelId = "entryPanel0";
+  } else if (my >= roadBottom && my <= rect.height) {
+    const routes = [
+      ...EXITS.map((route, index) => ({ route, panelId: `exitPanel${index}`,
+        exiting: true, labelOffset: -18 })),
+      ...ON_RAMPS.map((route, index) => ({ route, panelId: `entryPanel${index + 1}`,
+        exiting: false, labelOffset: -125 }))
+    ];
+    const hit = routes.find(({ route, exiting, labelOffset }) => {
+      const x = (route.position - cameraS) * rect.width / viewSpan;
+      const path = rampGeometry(route.position, exiting, rect);
+      return (mx >= path.startX && mx <= path.endX && Math.abs(my - rampYAt(path, mx)) <= path.halfWidth) ||
+        (my >= rect.height - 22 && my <= rect.height - 5 &&
+          mx >= x + labelOffset && mx <= x + labelOffset + route.label.length * 7);
+    });
+    panelId = hit ? hit.panelId : null;
+  }
+  if (!panelId) return false;
+  openRoutePanel(document.getElementById(panelId));
+  return true;
+}
+
+function applyRouteSettings() {
+  const read = (id) => {
+    const text = document.getElementById(id).value.trim();
+    return text === "" ? NaN : Number(text);
+  };
+  const entries = simulation.entrySettings.map((settings, index) => ({
+    averageSpeed: read(`entry${index}Avg`), maxSpeed: read(`entry${index}Max`),
+    ...(index > 0 ? { rate: read(`entry${index}Rate`) } : {})
+  }));
+  const exits = simulation.exitSettings.map((settings, index) => ({
+    averageSpeed: read(`exit${index}Avg`), maxSpeed: read(`exit${index}Max`)
+  }));
+  const weights = simulation.destinationWeights.map((weight, index) => read(`destination${index}`));
+  if ([...entries, ...exits].some((settings) =>
+    !Number.isFinite(settings.averageSpeed) || !Number.isFinite(settings.maxSpeed) ||
+    settings.averageSpeed <= 0 || settings.averageSpeed > settings.maxSpeed || settings.maxSpeed > 300) ||
+    entries.slice(1).some((settings) => !Number.isFinite(settings.rate) || settings.rate < 0 || settings.rate > 3)) {
+    ui.routeStatus.textContent = "Use speeds from 1 to 300 km/h, average no higher than maximum, and entry rates from 0 to 3 cars/s.";
+    return false;
+  }
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  if (weights.some((weight) => !Number.isFinite(weight) || weight < 0) ||
+      !Number.isFinite(totalWeight) || totalWeight <= 0) {
+    ui.routeStatus.textContent = "Use nonnegative destination weights with at least one positive value. Percentages are calculated automatically.";
+    return false;
+  }
+  simulation.entrySettings = entries;
+  simulation.exitSettings = exits;
+  simulation.destinationWeights = weights;
+  simulation.entryAccums.fill(0);
+  ui.routeStatus.textContent = "Traffic settings applied. Existing cars keep their destinations and ramp speeds.";
+  return true;
+}
+ui.applyRoutesBtn.addEventListener("click", applyRouteSettings);
+
+for (const [button, exiting] of [[ui.menuAddEntryBtn, false], [ui.menuAddExitBtn, true]]) {
+  button.addEventListener("click", () => {
+    if (!menuRoadPosition) return;
+    const position = Math.round(menuRoadPosition.position);
+    closeVehicleMenu(true);
+    if (!Number.isFinite(position) || position < RAMP_LENGTH || position > ROAD_LENGTH - RAMP_LENGTH ||
+        [...EXITS, ...ON_RAMPS].some((route) => Math.abs(route.position - position) < RAMP_LENGTH)) {
+      ui.placementStatus.textContent = ui.routeStatus.textContent =
+        "Place ramps from 0.085 to 9.915 km, at least 85 m apart.";
+      return;
+    }
+    if (!applyRouteSettings()) {
+      ui.placementStatus.textContent = ui.routeStatus.textContent;
+      return;
+    }
+    if (!simulation.addRoute(exiting, position)) {
+      ui.placementStatus.textContent = ui.routeStatus.textContent = "Could not add that ramp.";
+      return;
+    }
+    renderRouteSettings();
+    const index = (exiting ? EXITS : ON_RAMPS).findIndex((route) => route.position === position);
+    const panel = document.getElementById(`${exiting ? "exit" : "entry"}Panel${index + (exiting ? 0 : 1)}`);
+    openRoutePanel(panel);
+    ui.placementStatus.textContent = ui.routeStatus.textContent =
+      `${exiting ? "Exit" : "Entry"} added at ${position / 1000} km.`;
+  });
 }
 
 ui.inspArchetype.addEventListener("change", () => {
@@ -674,6 +851,7 @@ canvas.addEventListener("click", (e) => {
     syncInspector();
   } else {
     followCamera = false;
+    if (openRouteAt(mx, my, rect)) return;
     ui.followInfo.textContent = selectedId !== null ? `Inspecting #${selectedId} (free camera)` : "Click any car to inspect & follow";
   }
 });

@@ -47,9 +47,82 @@ class TrafficSimulation {
     this.controls = controls;
     this.time = 0;
     this.spawnAccum = 0;
-    this.rampAccum = 0;
     this.idealTraffic = false;
+    this.entrySettings = [
+      { averageSpeed: 100, maxSpeed: 150 },
+      ...ON_RAMPS.map(() => ({ rate: 0.125, averageSpeed: 72, maxSpeed: 100 }))
+    ];
+    this.exitSettings = EXITS.map(() => ({ averageSpeed: 42, maxSpeed: 80 }));
+    this.destinationWeights = [...EXITS.map(() => 10), 100 - EXITS.length * 10];
+    this.entryAccums = ON_RAMPS.map(() => 0);
     this.clearRoad();
+  }
+
+  assignDestination(vehicle, entryPosition = vehicle.position) {
+    const choices = EXITS.map((exit, index) => ({ position: exit.position, weight: this.destinationWeights[index] }))
+      .filter((exit) => exit.position > entryPosition + 220);
+    choices.push({ position: null, weight: this.destinationWeights[EXITS.length] });
+    const total = choices.reduce((sum, choice) => sum + choice.weight, 0);
+    vehicle.targetExitS = null;
+    vehicle.exitSpeed = undefined;
+    vehicle.exitMaxSpeed = undefined;
+    if (total === 0) return;
+    let roll = Math.random() * total;
+    for (const choice of choices) {
+      roll -= choice.weight;
+      if (roll < 0) {
+        vehicle.targetExitS = choice.position;
+        if (choice.position !== null) {
+          const settings = this.exitSettings[EXITS.findIndex((exit) => exit.position === choice.position)];
+          vehicle.exitSpeed = kmh(settings.averageSpeed);
+          vehicle.exitMaxSpeed = kmh(settings.maxSpeed);
+        }
+        return;
+      }
+    }
+  }
+
+  addTrafficVehicle(vehicle, entryPosition = vehicle.position) {
+    this.assignDestination(vehicle, entryPosition);
+    this.vehicles.push(vehicle);
+  }
+
+  addRoute(exiting, position) {
+    if (!Number.isFinite(position) || position < RAMP_LENGTH || position > ROAD_LENGTH - RAMP_LENGTH ||
+        [...EXITS, ...ON_RAMPS].some((route) => Math.abs(route.position - position) < RAMP_LENGTH)) return false;
+    const routes = exiting ? EXITS : ON_RAMPS;
+    const index = routes.findIndex((route) => route.position > position);
+    const insertAt = index === -1 ? routes.length : index;
+    routes.splice(insertAt, 0, { position, label: `${exiting ? "EXIT" : "ON-RAMP"} ${position / 1000} km` });
+    if (exiting) {
+      this.exitSettings.splice(insertAt, 0, { averageSpeed: 42, maxSpeed: 80 });
+      this.destinationWeights.splice(insertAt, 0, 10);
+    } else {
+      this.entrySettings.splice(insertAt + 1, 0, { rate: 0.125, averageSpeed: 72, maxSpeed: 100 });
+      this.entryAccums.splice(insertAt, 0, 0);
+    }
+    return true;
+  }
+
+  removeRoute(exiting, index) {
+    const routes = exiting ? EXITS : ON_RAMPS;
+    if (!Number.isInteger(index) || index < 0 || index >= routes.length) return false;
+    const [route] = routes.splice(index, 1);
+    if (exiting) {
+      this.exitSettings.splice(index, 1);
+      const [weight] = this.destinationWeights.splice(index, 1);
+      this.destinationWeights[EXITS.length] += weight;
+      for (const car of this.vehicles) {
+        if (!car.exiting && car.targetExitS === route.position) {
+          car.targetExitS = null;
+          car.exitSpeed = car.exitMaxSpeed = undefined;
+        }
+      }
+    } else {
+      this.entrySettings.splice(index + 1, 1);
+      this.entryAccums.splice(index, 1);
+    }
+    return true;
   }
 
   clearRoad() {
@@ -135,16 +208,26 @@ class TrafficSimulation {
     const archetype = this.pickArchetype();
     const spawnLane = archetype === "truck" ? 0 : archetype === "flusher" ? 2 : Math.floor(Math.random() * 3);
     if (!this.hasClearanceAt(0, spawnLane, 30)) return;
-    this.vehicles.push(Vehicle.create(0, archetype, spawnLane, false, this.idealTraffic));
+    const vehicle = Vehicle.create(0, archetype, spawnLane, false, this.idealTraffic);
+    vehicle.setSpeed(kmh(Math.min(this.entrySettings[0].averageSpeed, this.entrySettings[0].maxSpeed)));
+    vehicle.trip.maxSpeed = vehicle.speed;
+    this.addTrafficVehicle(vehicle);
   }
 
-  spawnOnRampCar() {
-    const ramp = ON_RAMPS[Math.floor(Math.random() * ON_RAMPS.length)];
+  spawnOnRampCar(rampIndex = Math.floor(Math.random() * ON_RAMPS.length)) {
+    if (ON_RAMPS.length === 0) return;
+    const ramp = ON_RAMPS[rampIndex];
     if (!this.hasClearanceAt(ramp.position, 0, 26)) return;
     if (!this.hasHazardClearance(ramp.position - RAMP_LENGTH * 0.65, 0, 26)) return;
     const archetype = this.pickArchetype();
     const safeArch = archetype === "flusher" ? "normal" : archetype;
-    this.vehicles.push(Vehicle.create(ramp.position - RAMP_LENGTH * 0.65, safeArch, 0, true, this.idealTraffic));
+    const vehicle = Vehicle.create(ramp.position - RAMP_LENGTH * 0.65, safeArch, 0, true, this.idealTraffic);
+    const settings = this.entrySettings[rampIndex + 1];
+    vehicle.entrySpeed = kmh(settings.averageSpeed);
+    vehicle.entryMaxSpeed = kmh(settings.maxSpeed);
+    vehicle.setSpeed(Math.min(vehicle.entrySpeed, vehicle.entryMaxSpeed));
+    vehicle.trip.maxSpeed = vehicle.speed;
+    this.addTrafficVehicle(vehicle, ramp.position);
   }
 
   prefillHighway(count) {
@@ -161,7 +244,7 @@ class TrafficSimulation {
           const position = 60 + (i + (lane + 1) / 4) * spacing + (Math.random() - 0.5) * Math.min(3, spacing * 0.04);
           if (!this.hasClearanceAt(position, lane, 36)) continue;
           const truck = Math.floor((i + 1) * truckCount / laneCount) > Math.floor(i * truckCount / laneCount);
-          this.vehicles.push(Vehicle.create(position, truck ? "truck" : "normal", lane, false, true));
+          this.addTrafficVehicle(Vehicle.create(position, truck ? "truck" : "normal", lane, false, true));
           placed++;
         }
       }
@@ -184,7 +267,7 @@ class TrafficSimulation {
                 : Math.floor(Math.random() * 3);
       const position = 60 + Math.random() * (ROAD_LENGTH - 180);
       if (!this.hasClearanceAt(position, lane, 36)) continue;
-      this.vehicles.push(Vehicle.create(position, archetype, lane, false));
+      this.addTrafficVehicle(Vehicle.create(position, archetype, lane, false));
       placed++;
     }
     this.vehicles.sort((a, b) => b.position - a.position);
@@ -210,7 +293,7 @@ class TrafficSimulation {
     return leader;
   }
 
-  findObstacleAhead(index, lane, distance) {
+  findObstacleAhead(index, lane, distance, includeStoppedTraffic = true) {
     const vehicle = this.vehicles[index];
     let obstacle = null;
     let closestGap = distance;
@@ -218,7 +301,7 @@ class TrafficSimulation {
       const other = this.vehicles[j];
       if (other.position - vehicle.position > distance + MAX_TRUCK_LENGTH * CAR_DRAW_SCALE) break;
       if (other.exiting || (other.merging && other.mergeProgress < 0.7) ||
-          (!other.crashed && other.speed > kmh(10)) ||
+          (!other.crashed && (!includeStoppedTraffic || other.speed > kmh(10))) ||
           Math.abs(other.lane - lane) >= laneOverlapDistance(vehicle, other)) continue;
       const gap = other.position - other.footprint - vehicle.position;
       if (gap < closestGap) {
@@ -313,6 +396,9 @@ class TrafficSimulation {
         };
         follower.courtesyRequest = request;
       }
+      if (gap < (urgent ? 2.5 : 6.5) && vehicle.speed < kmh(1) && follower.speed < kmh(1)) {
+        request.tooCloseToYield = true;
+      }
       request.lastSeen = this.time;
       return true;
     }
@@ -351,11 +437,14 @@ class TrafficSimulation {
       this.spawnAccum -= 1;
       this.spawnMainCar();
     }
-    this.rampAccum += Number(this.controls.rampRate.value) * dt;
-    while (this.rampAccum >= 1) {
-      this.rampAccum -= 1;
-      this.spawnOnRampCar();
-    }
+    this.entryAccums.forEach((accum, index) => {
+      accum += this.entrySettings[index + 1].rate * dt;
+      while (accum >= 1) {
+        accum -= 1;
+        this.spawnOnRampCar(index);
+      }
+      this.entryAccums[index] = accum;
+    });
 
     const startPositions = new Map(this.vehicles.map((car) => [car.id, car.position]));
     this.vehicles.sort((a, b) => b.position - a.position);
@@ -372,6 +461,10 @@ class TrafficSimulation {
 
     for (const vehicle of this.vehicles) {
       vehicle.advancePosition(dt);
+      if (!vehicle.exiting && vehicle.targetExitS !== null && vehicle.position > vehicle.targetExitS - 25) {
+        vehicle.position = Math.max(startPositions.get(vehicle.id), vehicle.targetExitS - 25);
+        vehicle.speed = 0;
+      }
     }
     this.resolveCollisions();
     this.updateTrips(dt, startPositions);
@@ -393,6 +486,9 @@ class TrafficSimulation {
     const leaderSpeed = leader ? leader.speed : vehicle.cruiseSpeed;
 
     let targetSpeed = vehicle.cruiseSpeed;
+    if (vehicle.targetExitS !== null && Math.abs(vehicle.lane) > 0.01) {
+      targetSpeed = Math.min(targetSpeed, Math.sqrt(2 * 4.5 * Math.max(0, vehicle.targetExitS - vehicle.position - 28)));
+    }
 
     if (activeCrashes.length > 0 && this.nearActiveCrash(vehicle.position, activeCrashes)) {
       targetSpeed = Math.min(targetSpeed, kmh(52));
@@ -420,7 +516,7 @@ class TrafficSimulation {
       if (this.time - request.lastSeen > 1 || !this.vehicles.includes(other) ||
           other.crashed || other.exiting || other.position <= vehicle.position) {
         vehicle.courtesyRequest = null;
-      } else if (request.accepted) {
+      } else if (request.accepted && !request.tooCloseToYield) {
         const mergeGap = other.position - other.footprint - vehicle.position;
         const mergeSpeed = other.speed + (mergeGap - safeGap) * 0.95;
         targetSpeed = Math.min(targetSpeed, Math.max(0, vehicle.speed - 2 / 1.55, mergeSpeed));
@@ -468,6 +564,26 @@ class TrafficSimulation {
   chooseLane(index, leader, gap, safeGap, emergencyVehicles) {
     const vehicle = this.vehicles[index];
     const lookAhead = Number(this.controls.lookAhead.value);
+    const distanceToExit = vehicle.targetExitS === null ? Infinity : vehicle.targetExitS - vehicle.position;
+    const routing = distanceToExit >= 0 && distanceToExit < (vehicle.archetype === "lateExiter" ? 165 : 500);
+    const exitObstacle = routing && this.findObstacleAhead(index, 0, Math.min(lookAhead, Math.max(0, distanceToExit - 25)), false);
+    if (routing && !exitObstacle) {
+      if (Math.abs(vehicle.lane) <= 0.01 && distanceToExit <= 25) {
+        const settings = this.exitSettings[EXITS.findIndex((exit) => exit.position === vehicle.targetExitS)];
+        vehicle.exiting = true;
+        vehicle.lane = vehicle.targetLane = 0;
+        vehicle.exitStartS = vehicle.targetExitS - 25;
+        vehicle.exitProgress = 0;
+        vehicle.exitSpeed ??= kmh(settings.averageSpeed);
+        vehicle.exitMaxSpeed ??= kmh(settings.maxSpeed);
+        vehicle.speed = Math.min(vehicle.speed, vehicle.exitMaxSpeed);
+        return;
+      }
+      const desired = Math.max(0, Math.ceil(vehicle.lane) - 1);
+      this.requestCourtesy(index, desired, true);
+      vehicle.targetLane = this.hasSweepSpace(index, desired, true) ? desired : vehicle.lane;
+      return;
+    }
     let avoidance = vehicle.avoidance;
     if (avoidance) {
       const obstacle = avoidance.obstacle;
@@ -517,7 +633,6 @@ class TrafficSimulation {
         vehicle.passing = null;
       }
     }
-    const distToExit = vehicle.targetExitS !== null ? vehicle.targetExitS - vehicle.position : Infinity;
     let desired = vehicle.targetLane;
     let urgent = false;
 
@@ -529,15 +644,6 @@ class TrafficSimulation {
         : approachingEmergency.lane <= 0.5 ? 1
         : vehicle.lane >= approachingEmergency.lane ? 2 : 0;
       urgent = true;
-    } else if (vehicle.archetype === "lateExiter" && distToExit > -25 && distToExit < 165) {
-      desired = 0;
-      urgent = true;
-      if (vehicle.lane < 0.35 && distToExit <= 25 && distToExit >= -35) {
-        vehicle.exiting = true;
-        vehicle.exitStartS = vehicle.position;
-        vehicle.exitProgress = 0;
-        return;
-      }
     } else if (vehicle.archetype === "straddler") {
       if (vehicle.yieldTimer > 0) vehicle.wakeTimer = 3.0;
       desired = vehicle.wakeTimer > 0
@@ -650,7 +756,7 @@ class TrafficSimulation {
         this.recordTripCompletion(vehicle);
         continue;
       }
-      if (vehicle.position >= ROAD_LENGTH + 20) {
+      if (!vehicle.exiting && vehicle.position >= ROAD_LENGTH + 20) {
         this.recordTripCompletion(vehicle);
         continue;
       }

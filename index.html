@@ -80,11 +80,7 @@
         <div class="control-fields">
           <label>
             <span>Main Spawn Rate <strong id="spawnVal">1.4/s</strong></span>
-            <input id="spawnRate" type="range" min="0.3" max="3.0" step="0.1" value="1.4" />
-          </label>
-          <label>
-            <span>On-Ramp Merge Rate <strong id="rampVal">0.5/s</strong></span>
-            <input id="rampRate" type="range" min="0" max="1.6" step="0.1" value="0.5" />
+            <input id="spawnRate" type="range" min="0" max="3.0" step="0.1" value="1.4" />
           </label>
           <label>
             <span>Stopped Traffic Look-Ahead <strong id="lookAheadVal">250 m</strong></span>
@@ -125,6 +121,14 @@
       </section>
     </div>
 
+    <details id="routesPanel" class="control-group" aria-labelledby="routesHeading">
+      <summary><h2 id="routesHeading">Entries, exits and destinations</h2></summary>
+      <p class="mode-info">Right-click the highway to add an entry or exit at that spot. Expand an entry or exit below, or click its ramp on the road. Opening or editing settings centers the camera there. Entry rates are cars/second; speeds are km/h. Destination weights set relative demand (2 means twice as likely as 1); percentages are calculated automatically. Zero disables a destination. Unreachable exits are excluded. Apply changes to new cars, or refill to replace traffic.</p>
+      <div id="routeSettings" class="control-fields"></div>
+      <button id="applyRoutesBtn" type="button">Apply traffic settings</button>
+      <div id="routeStatus" role="status" aria-live="polite"></div>
+    </details>
+
     <div class="metrics">
       <span id="stats">Cars: 0 | Avg: 0 km/h | Crashes: 0 | Exited: 0</span>
       <span id="flowStats">Throughput: 0 cars/h | Avg Delay: 0.0 s/driver</span>
@@ -153,6 +157,7 @@
         <button id="vehicleActionsBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="vehicleMenu">Vehicle Actions</button>
         <button id="inspCloseBtn">Close</button>
       </div>
+      <div>Destination: <strong id="inspDestination">Road end</strong></div>
     </div>
     <label>
       <span>Archetype</span>
@@ -169,7 +174,7 @@
     </label>
     <label>
       <span>Cruise Speed <strong id="inspCruiseVal">120 km/h</strong></span>
-      <input id="inspCruise" type="range" min="60" max="160" step="2" value="120" />
+      <input id="inspCruise" type="range" min="0" max="160" step="1" value="120" />
     </label>
     <label>
       <span>Current Speed <strong id="inspSpeedVal">120 km/h</strong></span>
@@ -208,6 +213,8 @@
       <button id="menuDeleteBtn" class="danger" role="menuitem">Remove vehicle</button>
     </div>
     <div id="roadMenuActions" hidden>
+      <button id="menuAddEntryBtn" role="menuitem">Add entry here</button>
+      <button id="menuAddExitBtn" role="menuitem">Add exit here</button>
       <button id="menuPlaceWreckBtn" role="menuitem">Place wreck here</button>
       <button id="menuPlaceObstructionBtn" role="menuitem">Place obstruction here</button>
       <button id="menuDrawClosureBtn" role="menuitem">Draw lane closure</button>

@@ -98,15 +98,10 @@ class Vehicle {
       headway = 1.15 + Math.random() * 0.1;
     }
 
-    const upcomingExits = EXITS.filter((exit) => exit.position > position + 220);
-    const targetExitS =
-      archetype === "lateExiter" && upcomingExits.length > 0
-        ? upcomingExits[Math.floor(Math.random() * upcomingExits.length)].position
-        : null;
     const speed = merging ? kmh(ideal ? 72 : 68) : kmh(cruiseKmh) * (ideal ? 1 : 0.94);
     return new Vehicle({
       position, lane, archetype, length, speed, cruiseSpeed: kmh(cruiseKmh),
-      preferredLane, headway, courtesy: ideal ? 100 : 50, merging, targetExitS, seed: Math.random() * Math.PI * 2
+      preferredLane, headway, courtesy: ideal ? 100 : 50, merging, seed: Math.random() * Math.PI * 2
     });
   }
 
@@ -159,12 +154,6 @@ class Vehicle {
     } else if ((wasTruck || wasEmergency) && archetype !== "truck") {
       this.length = archetype === "straddler" ? 5 : 4.5;
     }
-    if (archetype === "lateExiter" && this.targetExitS === null) {
-      const upcoming = EXITS.find((exit) => exit.position > this.position + 180);
-      this.targetExitS = upcoming ? upcoming.position : EXITS[EXITS.length - 1].position;
-    } else if (archetype !== "lateExiter") {
-      this.targetExitS = null;
-    }
     if (archetype === "straddler") {
       this.preferredLane = 1.5;
       this.targetLane = 1.5;
@@ -200,13 +189,17 @@ class Vehicle {
       return true;
     }
     if (this.exiting) {
-      this.speed = Math.max(kmh(42), this.speed - 4.0 * dt);
+      const target = this.exitSpeed ?? kmh(42);
+      this.speed = Math.min(this.exitMaxSpeed ?? Infinity,
+        Math.max(0, this.speed + Math.max(-4, Math.min(2.4, target - this.speed)) * dt));
       this.position += this.speed * dt;
       this.exitProgress = Math.min(1.2, (this.position - this.exitStartS) / RAMP_LENGTH);
       return true;
     }
     if (this.merging) {
-      this.speed = Math.min(this.cruiseSpeed * 0.9, this.speed + 2.4 * dt);
+      const target = this.entrySpeed ?? this.cruiseSpeed * 0.9;
+      this.speed = Math.min(this.entryMaxSpeed ?? Infinity,
+        Math.max(0, this.speed + Math.max(-4, Math.min(2.4, target - this.speed)) * dt));
       this.position += this.speed * dt;
       this.mergeProgress = Math.min(1, (this.position - this.mergeStartS) / (RAMP_LENGTH * 0.65));
       if (this.mergeProgress >= 1) {

@@ -96,38 +96,32 @@ function drawRoad() {
   ctx.fillStyle = "#262c36";
   ctx.fillRect(0, roadTop, w, roadHeight);
 
-  for (const ex of EXITS) {
-    if (ex.position < cameraS - 120 || ex.position > cameraS + viewSpan + 120) continue;
-    const exitX = (ex.position - cameraS) * pxPerM;
-    ctx.fillStyle = "#262c36";
-    ctx.beginPath();
-    ctx.moveTo(exitX - 35, roadTop + roadHeight);
-    ctx.lineTo(exitX + 55, h);
-    ctx.lineTo(exitX + 145, h);
-    ctx.lineTo(exitX + 65, roadTop + roadHeight);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = "#8b98a9";
-    ctx.font = "11px system-ui, sans-serif";
-    ctx.fillText(ex.label, exitX - 18, h - 8);
+  const ramps = [
+    ...EXITS.map((route) => ({ route, exiting: true })),
+    ...ON_RAMPS.map((route) => ({ route, exiting: false }))
+  ];
+  for (const car of simulation.vehicles) {
+    if (!car.exiting && !car.merging) continue;
+    const position = car.exiting ? car.targetExitS : car.mergeStartS + RAMP_LENGTH * 0.65;
+    if (!ramps.some((item) => item.exiting === car.exiting && item.route.position === position)) {
+      ramps.push({ route: { position, label: "" }, exiting: car.exiting });
+    }
   }
-
-  for (const rm of ON_RAMPS) {
-    if (rm.position < cameraS - 120 || rm.position > cameraS + viewSpan + 120) continue;
-    const rampX = (rm.position - cameraS) * pxPerM;
+  for (const { route, exiting } of ramps) {
+    if (route.position < cameraS - 120 || route.position > cameraS + viewSpan + 120) continue;
+    const path = rampGeometry(route.position, exiting, { width: w, height: h });
     ctx.fillStyle = "#262c36";
     ctx.beginPath();
-    ctx.moveTo(rampX - 135, h);
-    ctx.lineTo(rampX - 55, h);
-    ctx.lineTo(rampX + 35, roadTop + roadHeight);
-    ctx.lineTo(rampX - 55, roadTop + roadHeight);
+    ctx.moveTo(path.startX, path.startY - path.halfWidth);
+    ctx.lineTo(path.endX, path.endY - path.halfWidth);
+    ctx.lineTo(path.endX, path.endY + path.halfWidth);
+    ctx.lineTo(path.startX, path.startY + path.halfWidth);
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = "#6ee7b7";
+    ctx.fillStyle = exiting ? "#8b98a9" : "#6ee7b7";
     ctx.font = "11px system-ui, sans-serif";
-    ctx.fillText(rm.label, rampX - 125, h - 8);
+    ctx.fillText(route.label, (route.position - cameraS) * pxPerM - (exiting ? 18 : 125), h - 8);
   }
 
   ctx.strokeStyle = highwaySpeedGradient(ctx, w, cameraS, viewSpan);
@@ -207,11 +201,13 @@ function drawRoad() {
     const frontX = (d.position - cameraS) * pxPerM;
     const x = frontX - carW;
     let y = roadTop + (2 - d.lane + 0.5) * laneH - carH / 2;
+    let rampPath = null;
     if (d.exiting) {
-      y += d.exitProgress * (h - (roadTop + roadHeight) + 12);
+      rampPath = rampGeometry(d.targetExitS, true, { width: w, height: h });
     } else if (d.merging) {
-      y += (1 - d.mergeProgress) * (h - (roadTop + roadHeight) + 12);
+      rampPath = rampGeometry(d.mergeStartS + RAMP_LENGTH * 0.65, false, { width: w, height: h });
     }
+    if (rampPath) y = rampYAt(rampPath, frontX) - carH / 2;
 
     if (!d.crashed && !d.exiting && !d.merging && d.flashing && Math.floor(simulation.time * 16) % 2 === 0) {
       ctx.fillStyle = "rgba(255, 250, 205, 0.45)";
@@ -229,14 +225,10 @@ function drawRoad() {
       ctx.translate(x + carW / 2, y + carH / 2);
       ctx.rotate(d.crashTilt);
       ctx.translate(-(x + carW / 2), -(y + carH / 2));
-    } else if (d.exiting) {
-      ctx.translate(x + carW / 2, y + carH / 2);
-      ctx.rotate(0.46);
-      ctx.translate(-(x + carW / 2), -(y + carH / 2));
-    } else if (d.merging) {
-      ctx.translate(x + carW / 2, y + carH / 2);
-      ctx.rotate(-0.42);
-      ctx.translate(-(x + carW / 2), -(y + carH / 2));
+    } else if (rampPath) {
+      ctx.translate(frontX, y + carH / 2);
+      ctx.rotate(rampPath.angle);
+      ctx.translate(-frontX, -(y + carH / 2));
     }
 
     ctx.fillStyle = d.crashed

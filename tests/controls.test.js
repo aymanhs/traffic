@@ -35,6 +35,7 @@ function controls() {
     focus() { document.activeElement = this; }
     setAttribute(name, value) { this.attributes[name] = value; }
     setPointerCapture() {}
+    scrollIntoView() { this.scrolled = true; }
     closest() { return null; }
     contains(target) { return target === this; }
     getBoundingClientRect() { return { left: 0, top: 0, bottom: 280, width: 550, height: 280 }; }
@@ -42,7 +43,9 @@ function controls() {
       return ["menuFollowBtn", "menuBrakeBtn", "menuCrashBtn", "menuDeleteBtn"]
         .map((id) => document.getElementById(id)).filter((item) => !item.disabled);
     }
-    querySelector() { return document.getElementById("roadPolice"); }
+    querySelector(selector) {
+      return document.getElementById(selector === "summary" ? `${this.id}Summary` : "roadPolice");
+    }
   }
   const ui = new Proxy({}, { get: (_, id) => document.getElementById(id) });
   const window = { innerWidth: 1000, innerHeight: 800, devicePixelRatio: 1, addEventListener() {} };
@@ -53,6 +56,9 @@ function controls() {
     toggleWreck() { this.crashed = !this.crashed; return this.crashed; }
   };
   const simulation = {
+    entrySettings: [{ averageSpeed: 100, maxSpeed: 150 }, { rate: 0.125, averageSpeed: 72, maxSpeed: 100 }],
+    exitSettings: [{ averageSpeed: 42, maxSpeed: 80 }],
+    destinationWeights: [10, 90], entryAccums: [0],
     vehicles: [car], hazards: [], crashCount: 0, idealTraffic: false,
     prefillHighway(count) { this.prefillCount = count; return count; },
     isHazardAreaOccupied(start, end, lane) {
@@ -94,17 +100,182 @@ function controls() {
     }
   };
   const context = vm.createContext({
+    EXITS: [{ position: 1800, label: "EXIT 1.8 km" }],
+    ON_RAMPS: [{ position: 2250, label: "ON-RAMP 2.25 km" }],
     document, window, ui, simulation, Vehicle, canvas: document.getElementById("road"),
     minimap: document.getElementById("minimap"), ctx: { setTransform() {} },
     mctx: { setTransform() {} }, ROAD_LENGTH: 10000, MIN_VIEW_SPAN: 250, MAX_VIEW_SPAN: 1500, PREFILL_COUNT: 260,
+    RAMP_LENGTH: 85,
     cameraS: 0, viewSpan: 550, selectedId: null, followCamera: false,
     paused: false, heatmapMode: false,
     kmh: (speed) => speed / 3.6
   });
+  const routeContext = vm.createContext({
+    EXITS: context.EXITS, ON_RAMPS: context.ON_RAMPS, ROAD_LENGTH: 10000, RAMP_LENGTH: 85, ui
+  });
+  vm.runInContext(readFileSync(join(__dirname, "../js/simulation.js"), "utf8"), routeContext);
+  simulation.addRoute = vm.runInContext("simulation.addRoute", routeContext);
+  simulation.removeRoute = vm.runInContext("simulation.removeRoute", routeContext);
   vm.runInContext(readFileSync(join(__dirname, "../js/controls.js"), "utf8"), context);
   return { context, document, car, ui, simulation };
 }
 
+test("traffic settings validate atomically before updating entry rates and destinations", () => {
+  const { document, ui, simulation } = controls();
+  const values = { entry0Avg: 100, entry0Max: 150, entry1Avg: 50, entry1Max: 60,
+    entry1Rate: 0.7, exit0Avg: 30, exit0Max: 40, destination0: -1, destination1: 50 };
+  for (const [id, value] of Object.entries(values)) document.getElementById(id).value = String(value);
+  ui.applyRoutesBtn.emit("click");
+  assert.equal(simulation.entrySettings[1].rate, 0.125);
+  assert.match(ui.routeStatus.textContent, /nonnegative/);
+  document.getElementById("destination0").value = "40";
+  document.getElementById("destination1").value = "60";
+  ui.applyRoutesBtn.emit("click");
+  assert.equal(simulation.entrySettings[1].rate, 0.7);
+  assert.deepEqual(Array.from(simulation.destinationWeights), [40, 60]);
+  document.getElementById("entry1Max").value = "20";
+  ui.applyRoutesBtn.emit("click");
+  assert.equal(simulation.entrySettings[1].maxSpeed, 60);
+  assert.match(ui.routeStatus.textContent, /average no higher/);
+});
+
+test("road menu ramp creation reports invalid positions and preserves pending settings", () => {
+  const { context, document, ui, simulation } = controls();
+  document.getElementById("entry1Rate").value = "0.8";
+  for (const position of [30, 84, 9916, 9970, 2250, 1800, 1810]) {
+    context.cameraS = position;
+    document.getElementById("road").emit("contextmenu", { clientX: 0, clientY: 100 });
+    ui.menuAddEntryBtn.emit("click");
+    assert.match(ui.routeStatus.textContent, /at least 85 m apart/);
+    assert.equal(ui.placementStatus.textContent, ui.routeStatus.textContent);
+    assert.equal(ui.vehicleMenu.hidden, true);
+    assert.equal(document.getElementById("entry1Rate").value, "0.8");
+    assert.equal(simulation.entrySettings[1].rate, 0.125);
+  }
+});
+
+test("invalid pending settings prevent deleting or adding a ramp", () => {
+  const { context, document, ui, simulation } = controls();
+  document.getElementById("entry0Avg").value = "-1";
+  context.cameraS = 5000;
+  document.getElementById("road").emit("contextmenu", { clientX: 0, clientY: 100 });
+  ui.menuAddExitBtn.emit("click");
+  assert.match(ui.routeStatus.textContent, /Use speeds/);
+  assert.equal(ui.placementStatus.textContent, ui.routeStatus.textContent);
+  document.getElementById("deleteExit0").emit("click");
+  assert.match(ui.routeStatus.textContent, /Use speeds/);
+  assert.equal(simulation.exitSettings.length, 1);
+});
+
+test("road menu adds entries and exits at the clicked position and opens their settings", () => {
+  for (const exiting of [false, true]) {
+    const { context, document, ui, simulation } = controls();
+    const values = { entry0Avg: 100, entry0Max: 150, entry1Avg: 50, entry1Max: 60,
+      entry1Rate: 0.7, exit0Avg: 30, exit0Max: 40, destination0: 2, destination1: 1 };
+    for (const [id, value] of Object.entries(values)) document.getElementById(id).value = String(value);
+    context.cameraS = 4000;
+    context.viewSpan = 1100;
+    ui.routesPanel.open = false;
+    document.getElementById("road").emit("contextmenu", { clientX: 123.4, clientY: 100 });
+    assert.equal(ui.roadMenuActions.hidden, false);
+    (exiting ? ui.menuAddExitBtn : ui.menuAddEntryBtn).emit("click");
+    const routes = exiting ? context.EXITS : context.ON_RAMPS;
+    assert.equal(routes[1].position, 4247);
+    assert.equal(simulation.entrySettings[1].rate, 0.7);
+    assert.equal(ui.vehicleMenu.hidden, true);
+    assert.equal(ui.routesPanel.open, true);
+    const panel = document.getElementById(exiting ? "exitPanel1" : "entryPanel2");
+    assert.equal(panel.open, true);
+    assert.equal(panel.scrolled, true);
+    assert.equal(document.activeElement.id, `${panel.id}Summary`);
+    assert.match(ui.placementStatus.textContent, /added at 4.247 km/);
+  }
+});
+
+test("destination shares update from relative weights without requiring a total of 100", () => {
+  const { document, ui, simulation } = controls();
+  const values = { entry0Avg: 100, entry0Max: 150, entry1Avg: 50, entry1Max: 60,
+    entry1Rate: 0.7, exit0Avg: 30, exit0Max: 40, destination0: 2, destination1: 1 };
+  for (const [id, value] of Object.entries(values)) document.getElementById(id).value = String(value);
+  document.getElementById("destination0").emit("input");
+  assert.equal(document.getElementById("destinationShare0").textContent, "(66.7%)");
+  assert.equal(document.getElementById("destinationShare1").textContent, "(33.3%)");
+  assert.equal(document.getElementById("destination1").value, "1");
+  ui.applyRoutesBtn.emit("click");
+  assert.deepEqual(Array.from(simulation.destinationWeights), [2, 1]);
+  document.getElementById("destination0").value = "0";
+  document.getElementById("destination1").value = "0";
+  ui.applyRoutesBtn.emit("click");
+  assert.match(ui.routeStatus.textContent, /at least one positive/);
+  assert.deepEqual(Array.from(simulation.destinationWeights), [2, 1]);
+});
+
+test("clicking a ramp or its label expands the section and focuses the corresponding accordion", () => {
+  const { context, document, simulation, ui } = controls();
+  ui.routesPanel.open = false;
+  simulation.vehicles = [];
+  const canvas = document.getElementById("road");
+  context.cameraS = 1600;
+  canvas.emit("click", { clientX: 210, clientY: 240 });
+  const exit = document.getElementById("exitPanel0");
+  assert.equal(exit.open, true);
+  assert.equal(ui.routesPanel.open, true);
+  assert.equal(exit.scrolled, true);
+  assert.equal(document.activeElement.id, "exitPanel0Summary");
+  context.cameraS = 2050;
+  canvas.emit("click", { clientX: 180, clientY: 240 });
+  assert.equal(document.getElementById("entryPanel1").open, true);
+  document.getElementById("entryPanel1").open = false;
+  canvas.emit("click", { clientX: 80, clientY: 268 });
+  assert.equal(document.getElementById("entryPanel1").open, true);
+  context.cameraS = 0;
+  canvas.emit("click", { clientX: 5, clientY: 150 });
+  assert.equal(document.getElementById("entryPanel0").open, true);
+});
+
+test("ordinary road clicks do not open entry or exit accordions", () => {
+  const { context, document, simulation, ui } = controls();
+  ui.routesPanel.open = false;
+  simulation.vehicles = [];
+  context.cameraS = 1600;
+  document.getElementById("road").emit("click", { clientX: 240, clientY: 100 });
+  assert.notEqual(document.getElementById("exitPanel0").open, true);
+  assert.equal(ui.routesPanel.open, false);
+});
+
+test("opening or editing route settings moves the camera without following a car", () => {
+  const { context, document } = controls();
+  context.followCamera = true;
+  const entry = document.getElementById("entryPanel1");
+  entry.open = true;
+  entry.emit("toggle");
+  assert.equal(context.cameraS, 2250 - 275);
+  assert.equal(context.followCamera, false);
+  context.cameraS = 0;
+  entry.emit("focusin", { target: document.getElementById("entry1Avg") });
+  assert.equal(context.cameraS, 2250 - 275);
+  const exit = document.getElementById("exitPanel0");
+  exit.emit("input");
+  assert.equal(context.cameraS, 1800 - 275);
+  document.getElementById("entryPanel0").emit("input");
+  assert.equal(context.cameraS, 0);
+});
+
+test("ramp hit testing follows the meter-based path at different zoom levels", () => {
+  const { context, document, simulation } = controls();
+  simulation.vehicles = [];
+  const rect = { width: 550, height: 280 };
+  for (const span of [250, 550, 1500]) {
+    context.viewSpan = span;
+    context.cameraS = 1800 - span / 2;
+    const path = context.rampGeometry(1800, true, rect);
+    const x = (path.startX + path.endX) / 2;
+    const y = (path.startY + path.endY) / 2;
+    assert.equal(context.openRouteAt(x, y, rect), true);
+    assert.equal(document.getElementById("exitPanel0").open, true);
+    assert.equal(context.openRouteAt(x, y - path.halfWidth - 1, rect), false);
+  }
+});
 test("toolbar toggles update their labels even when an icon is clicked", () => {
   const { context, document, ui } = controls();
   const pause = document.getElementById("toggleBtn");
@@ -165,6 +336,23 @@ test("the inspector edits courtesy and requests preferred lanes without forcing 
   ui.inspPrefLane.emit("input");
   assert.equal(car.preferredLane, 0);
   assert.equal(car.targetLane, 2);
+});
+
+test("the inspector accepts low cruise speeds and zero for every vehicle type", () => {
+  const { context, car, ui } = controls();
+  context.selectedId = car.id;
+  for (const archetype of ["normal", "middleCamper", "flusher", "distracted", "lateExiter", "straddler", "truck", "emergency"]) {
+    car.archetype = archetype;
+    for (const speed of [1, 0]) {
+      ui.inspCruise.value = String(speed);
+      ui.inspCruise.emit("input");
+      assert.equal(car.cruiseSpeed, speed / 3.6);
+      assert.equal(car.speed, 10);
+      vm.runInContext("syncInspector()", context);
+      assert.equal(ui.inspCruise.value, String(speed));
+      assert.equal(ui.inspCruiseVal.textContent, `${speed} km/h`);
+    }
+  }
 });
 
 test("right-click vehicle actions target the clicked vehicle and dismiss safely", () => {

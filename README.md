@@ -33,8 +33,17 @@ A real-time traffic flow simulator that models vehicle behavior on a multi-lane 
    - **Clear/Crashes**: Remove vehicles or incidents
 
 3. Adjust traffic parameters on the left panel to study different scenarios
-4. Click vehicles to inspect and modify their properties
+4. Click vehicles to inspect and modify their properties. Cruise speed can be set from 0 to 160 km/h in 1 km/h steps for any vehicle; highway traffic gradually slows toward the selected speed.
 5. Right-click on the road to place hazards or deploy emergency vehicles
+6. Under **Entries, exits and destinations**, expand an entry or exit accordion to set its inflow rate, average/maximum speeds, and destination weight. Clicking its ramp or label on the road opens the matching accordion; clicking the road's starting edge opens the main entry. Destination weights express relative demand, including road end: 2 is twice as likely as 1; zero disables a destination. Percentages update automatically without needing to total 100 manually. At least one weight must be positive. The main entry rate remains under **Traffic flow**. Entry speeds govern arrival and merging, not highway cruising; exit speeds govern the off-ramp. Apply settings to future arrivals, or refill to assign new destinations to traffic across the highway.
+
+Every traffic vehicle receives a destination, shown in the inspector. Exits less than 220 m ahead of its entry point are excluded; remaining weights are normalized. If no positive destination remains, it travels to the road end. Changing a driver's archetype keeps its destination; late exiters simply start moving over later.
+
+The **Entries, exits and destinations** section starts collapsed to keep vehicle settings easy to reach. Click its heading to expand or collapse it; selecting a ramp on the road or creating one automatically opens the section and its matching accordion.
+
+Opening an entry/exit accordion or editing its settings centers the road camera on that location and disables vehicle following. Ramp surfaces and vehicle paths share meter-based geometry, so they stay aligned at different zoom levels.
+
+Right-click the highway and choose **Add entry here** / **Add exit here** to create a ramp at the clicked position, rounded to the nearest meter (0.085–9.915 km, at least 85 m apart). Its settings accordion opens automatically. Delete a ramp inside its accordion; the main entry and road end stay fixed. Adding/deleting applies any valid pending settings first. Deleting an exit sends its assigned highway cars and destination weight to road end. Cars already exiting or merging finish on their original ramps. Ramp edits last until the page is reloaded.
 
 ## Project Structure
 

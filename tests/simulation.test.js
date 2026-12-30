@@ -20,6 +20,7 @@ function simulation() {
   vm.runInContext(readFileSync(join(__dirname, "../js/simulation.js"), "utf8"), context);
   context.Vehicle = vm.runInContext("Vehicle", context);
   context.simulation = vm.runInContext("simulation", context);
+  context.simulation.entrySettings.slice(1).forEach((entry) => { entry.rate = 0; });
   return context;
 }
 
@@ -41,6 +42,140 @@ test("closure resizing validates boundaries and clears vehicles from new section
   assert.equal(road.vehicles.includes(car), false);
   assert.equal(road.resizeClosure(hazard.id, 1050, 1100), true);
   assert.deepEqual([hazard.start, hazard.end], [1050, 1100]);
+});
+
+test("destination weights include road end and exclude exits behind an entry", () => {
+  const sim = simulation();
+  const road = sim.simulation;
+  const car = sim.Vehicle.create(0, "normal", 0);
+  road.destinationWeights = [100, 0];
+  road.assignDestination(car, 0);
+  assert.equal(car.targetExitS, 8800);
+  const exitSpeed = car.exitSpeed;
+  road.exitSettings[0].averageSpeed = 20;
+  assert.equal(car.exitSpeed, exitSpeed);
+  road.assignDestination(car, 8700);
+  assert.equal(car.targetExitS, null);
+  road.destinationWeights = [0, 100];
+  road.assignDestination(car, 0);
+  assert.equal(car.targetExitS, null);
+  road.destinationWeights = [50, 50];
+  vm.runInContext("Math.random = () => 0.75", sim);
+  road.assignDestination(car, 0);
+  assert.equal(car.targetExitS, null);
+});
+
+test("adding ramps keeps positions, profiles, weights and inflow clocks aligned", () => {
+  const sim = simulation();
+  const road = sim.simulation;
+  road.destinationWeights = [2, 1];
+  road.entryAccums[0] = 0.6;
+  const originalEntry = road.entrySettings[1];
+  const originalExit = road.exitSettings[0];
+  assert.equal(road.addRoute(false, 1000), true);
+  assert.equal(road.addRoute(true, 5000), true);
+  assert.deepEqual(Array.from(sim.ON_RAMPS, (route) => route.position), [1000, 2250]);
+  assert.equal(road.entrySettings[2], originalEntry);
+  assert.deepEqual(Array.from(road.entryAccums), [0, 0.6]);
+  assert.deepEqual(Array.from(sim.EXITS, (route) => route.position), [5000, 8800]);
+  assert.equal(road.exitSettings[1], originalExit);
+  assert.deepEqual(Array.from(road.destinationWeights), [10, 2, 1]);
+  road.idealTraffic = true;
+  road.spawnOnRampCar(0);
+  assert.equal(road.vehicles[0].mergeStartS, 1000 - 85 * 0.65);
+  assert.equal(road.vehicles[0].entrySpeed, 72 / 3.6);
+  road.destinationWeights = [1, 0, 0];
+  road.assignDestination(road.vehicles[0], 1000);
+  assert.equal(road.vehicles[0].targetExitS, 5000);
+  assert.equal(road.addRoute(true, 9300), true);
+  assert.deepEqual(Array.from(sim.EXITS, (route) => route.position), [5000, 8800, 9300]);
+  assert.deepEqual(Array.from(road.destinationWeights), [1, 0, 10, 0]);
+});
+
+test("invalid ramp additions leave the road unchanged", () => {
+  const sim = simulation();
+  for (const position of [NaN, Infinity, 0, 84, 9916, 10000, 2250, 2240, 8800]) {
+    assert.equal(sim.simulation.addRoute(true, position), false);
+    assert.equal(sim.EXITS.length, 1);
+    assert.equal(sim.simulation.destinationWeights.length, 2);
+  }
+  assert.equal(sim.simulation.addRoute(false, 85), true);
+  assert.equal(sim.simulation.addRoute(true, 9915), true);
+});
+
+test("deleting ramps preserves active journeys and supports a road without ramps", () => {
+  const sim = simulation();
+  const road = sim.simulation;
+  const waiting = sim.Vehicle.create(8500, "normal", 0);
+  const exiting = sim.Vehicle.create(8800, "normal", 0);
+  const merging = sim.Vehicle.create(2220, "normal", 0, true);
+  road.destinationWeights = [100, 0];
+  road.assignDestination(waiting, 0);
+  road.assignDestination(exiting, 0);
+  exiting.exiting = true;
+  exiting.exitStartS = 8775;
+  road.vehicles = [waiting, exiting, merging];
+  const capturedSpeed = exiting.exitSpeed;
+  assert.equal(road.removeRoute(true, 1), false);
+  assert.equal(road.removeRoute(true, 0), true);
+  assert.equal(waiting.targetExitS, null);
+  assert.equal(waiting.exitSpeed, undefined);
+  assert.equal(exiting.targetExitS, 8800);
+  assert.equal(exiting.exitSpeed, capturedSpeed);
+  assert.deepEqual(Array.from(road.destinationWeights), [100]);
+  assert.equal(road.removeRoute(false, 0), true);
+  assert.equal(merging.merging, true);
+  assert.equal(road.entrySettings.length, 1);
+  assert.equal(road.entryAccums.length, 0);
+  road.assignDestination(waiting, 0);
+  assert.equal(waiting.targetExitS, null);
+  road.spawnOnRampCar();
+  assert.equal(road.vehicles.length, 3);
+  for (let i = 0; i < 600 && road.vehicles.includes(exiting); i++) road.step(1 / 60);
+  assert.equal(road.vehicles.includes(exiting), false);
+  assert.equal(road.exitedCount, 1);
+  assert.equal(waiting.targetExitS, null);
+  assert.equal(road.addRoute(true, 5000), true);
+  assert.equal(road.addRoute(false, 6000), true);
+  assert.deepEqual(Array.from(road.destinationWeights), [10, 100]);
+});
+
+test("each entry has an independent inflow clock and speed profile", () => {
+  const sim = simulation();
+  const road = sim.simulation;
+  sim.ON_RAMPS.push({ position: 4550 });
+  road.entrySettings.push({ rate: 0, averageSpeed: 50, maxSpeed: 60 });
+  road.entryAccums.push(0);
+  road.entrySettings[1] = { rate: 2, averageSpeed: 30, maxSpeed: 40 };
+  road.idealTraffic = true;
+  road.destinationWeights = [100, 0];
+  road.step(0.5);
+  assert.equal(road.vehicles.length, 1);
+  const car = road.vehicles[0];
+  assert.equal(car.targetExitS, 8800);
+  assert.ok(car.speed <= sim.kmh(40));
+  assert.equal(car.entrySpeed, sim.kmh(30));
+  assert.equal(road.entryAccums[1], 0);
+  road.vehicles = [];
+  road.spawnOnRampCar(1);
+  assert.equal(road.vehicles[0].entrySpeed, sim.kmh(50));
+});
+
+test("ordinary drivers take assigned exits with the configured ramp speed", () => {
+  const sim = simulation();
+  const road = sim.simulation;
+  road.exitSettings[0] = { averageSpeed: 20, maxSpeed: 25 };
+  const car = sim.Vehicle.create(8770, "normal", 1, false, true);
+  car.targetExitS = 8800;
+  car.speed = car.cruiseSpeed = sim.kmh(60);
+  road.vehicles = [car];
+  for (let i = 0; i < 1800 && !car.exiting; i++) road.step(1 / 60);
+  assert.equal(car.exiting, true);
+  assert.equal(car.lane, 0);
+  assert.ok(car.speed <= sim.kmh(25));
+  for (let i = 0; i < 1800 && road.vehicles.includes(car); i++) road.step(1 / 60);
+  assert.equal(road.exitedCount, 1);
+  assert.ok(car.speed <= sim.kmh(25));
 });
 
 test("ideal refill distributes trucks and gives each lane its own cruising speed", () => {
@@ -284,9 +419,10 @@ test("manually placed wrecks stay stopped until cleared", () => {
   assert.ok(wreck.position > 1000);
 });
 
-test("changing a vehicle's archetype updates its physical and route settings", () => {
+test("changing a vehicle's archetype preserves its destination", () => {
   const sim = simulation();
   const vehicle = sim.Vehicle.createEmergency(1000, 2, "fire");
+  vehicle.targetExitS = 8800;
   vehicle.setArchetype("truck");
   assert.equal(vehicle.length, 15);
   assert.equal(vehicle.preferredLane, 0);
@@ -295,7 +431,7 @@ test("changing a vehicle's archetype updates its physical and route settings", (
   assert.equal(vehicle.length, 4.5);
   assert.equal(vehicle.targetExitS, 8800);
   vehicle.setArchetype("straddler");
-  assert.equal(vehicle.targetExitS, null);
+  assert.equal(vehicle.targetExitS, 8800);
   assert.equal(vehicle.targetLane, 1.5);
 });
 

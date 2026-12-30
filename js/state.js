@@ -38,7 +38,6 @@ const COLORS = {
 
 const ui = {
   spawnRate: document.getElementById("spawnRate"),
-  rampRate: document.getElementById("rampRate"),
   lookAhead: document.getElementById("lookAhead"),
   trucks: document.getElementById("trucks"),
   campers: document.getElementById("campers"),
@@ -57,6 +56,11 @@ const ui = {
   heatmapBtn: document.getElementById("heatmapBtn"),
   legendRow: document.getElementById("legendRow"),
   inspector: document.getElementById("inspector"),
+  routeSettings: document.getElementById("routeSettings"),
+  routesPanel: document.getElementById("routesPanel"),
+  applyRoutesBtn: document.getElementById("applyRoutesBtn"),
+  routeStatus: document.getElementById("routeStatus"),
+  inspDestination: document.getElementById("inspDestination"),
   inspTitle: document.getElementById("inspTitle"),
   inspArchetype: document.getElementById("inspArchetype"),
   inspCruise: document.getElementById("inspCruise"),
@@ -81,6 +85,8 @@ const ui = {
   vehicleMenuTitle: document.getElementById("vehicleMenuTitle"),
   vehicleMenuActions: document.getElementById("vehicleMenuActions"),
   roadMenuActions: document.getElementById("roadMenuActions"),
+  menuAddEntryBtn: document.getElementById("menuAddEntryBtn"),
+  menuAddExitBtn: document.getElementById("menuAddExitBtn"),
   menuPlaceWreckBtn: document.getElementById("menuPlaceWreckBtn"),
   menuPlaceObstructionBtn: document.getElementById("menuPlaceObstructionBtn"),
   menuDrawClosureBtn: document.getElementById("menuDrawClosureBtn"),
@@ -99,7 +105,6 @@ function bindSlider(input, labelId, suffix) {
   sync();
 }
 bindSlider(ui.spawnRate, "spawnVal", "/s");
-bindSlider(ui.rampRate, "rampVal", "/s");
 bindSlider(ui.lookAhead, "lookAheadVal", " m");
 bindSlider(ui.trucks, "truckVal", "%");
 bindSlider(ui.campers, "camperVal", "%");
