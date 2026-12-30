@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Ayman's Traffic Simulator</title>
   <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/three.module.js" } }
+  </script>
 </head>
 <body>
   <div class="mobile-notice">
@@ -33,6 +36,11 @@
       <button id="unfollowBtn" class="toolbar-button" type="button" aria-label="Free camera" title="Free camera">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <circle cx="12" cy="12" r="6" /><path d="M12 2v3m0 14v3M2 12h3m14 0h3" /><circle cx="12" cy="12" r="1.5" />
+        </svg>
+      </button>
+      <button id="follow3dBtn" class="toolbar-button" type="button" aria-pressed="false" aria-label="3D follow camera" title="3D follow camera">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="m3 17 3-8 6-3 6 3 3 8-9 4-9-4Zm3-8 6 4 6-4M12 13v8" />
         </svg>
       </button>
       <span class="toolbar-divider" aria-hidden="true"></span>
@@ -65,6 +73,10 @@
     <span>Drag the window to move, its handles to zoom. Keyboard: arrows move, +/− zoom, Home/End jump.</span>
   </div>
   <canvas id="road" tabindex="0" title="Click a vehicle to inspect it; right-click for actions; drag a lane closure's ends to resize"></canvas>
+  <div id="follow3dPanel" hidden>
+    <canvas id="follow3dCanvas" tabindex="0" aria-label="3D chase camera; click a vehicle to follow it"></canvas>
+    <p class="mode-info">3D chase view. Drag to orbit around the followed car; scroll to zoom. Click a vehicle to follow it; the top-down road remains available for editing. Use the 3D toolbar button to close this view.</p>
+  </div>
   <div id="placementStatus" class="placement-status" role="status" aria-live="polite"></div>
   <div class="heatmap-legend">
     Highway border: local average speed (within 150 m)
@@ -232,6 +244,7 @@
   <script src="js/vehicle.js"></script>
   <script src="js/simulation.js"></script>
   <script src="js/controls.js"></script>
+  <script src="js/three-view.js"></script>
   <script src="js/rendering.js"></script>
 </body>
 </html>

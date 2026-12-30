@@ -20,6 +20,7 @@ A real-time traffic flow simulator that models vehicle behavior on a multi-lane 
 - **Metrics & Analytics**: Track throughput, average speed, crashes, and completed trip statistics
 - **Heatmap Visualization**: View speed distribution across the highway with color-coded borders
 - **Vehicle Inspector**: Click vehicles to inspect and modify their behavior in real-time
+- **3D Chase Camera**: Optional Three.js view of the selected vehicle, using the same simulation positions, lanes, ramps, hazards, and vehicle colors
 
 ## Usage
 
@@ -58,6 +59,10 @@ Right-click the highway and choose **Add entry here** / **Add exit here** to cre
 ## Requirements
 
 Desktop browser with HTML5 Canvas support (requires larger screen)
+
+For 3D, serve the project over HTTP (for example `python3 -m http.server 8000`, then open `http://localhost:8000`) or use the live site. Select a vehicle and click the **3D follow camera** toolbar button. The chase view appears below the top-down road. Drag to orbit around the followed car and scroll to zoom; your angle and distance stay with it as it moves. Click another car in either view to switch targets and reset the chase angle. Pausing, editing vehicles, and ramp/hazard changes affect both views. The view closes when the selected car departs or is removed. WebGL2 is required; initialization failures are reported without stopping the 2D simulation.
+
+Three.js 0.188.0 is vendored in `vendor/three` with its MIT license, so 3D needs no CDN or build step.
 
 [Live Demo](https://aymanhs.github.io/traffic)
 

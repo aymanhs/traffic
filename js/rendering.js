@@ -344,6 +344,7 @@ function loop(now) {
   updateCameraAndStats();
   drawMinimap();
   drawRoad();
+  threeFollowView.update(frameDt);
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);

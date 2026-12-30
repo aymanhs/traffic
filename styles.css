@@ -88,6 +88,13 @@ canvas {
   cursor: crosshair;
 }
 #road.closure-drawing { cursor: col-resize; }
+#follow3dCanvas {
+  height: 360px;
+  cursor: pointer;
+}
+#follow3dPanel .mode-info {
+  margin: 6px 0 0;
+}
 .placement-status:not(:empty) {
   margin-top: 6px;
   color: #ffd893;
